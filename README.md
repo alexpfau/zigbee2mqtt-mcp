@@ -19,7 +19,7 @@ If you already run Home Assistant, your Zigbee devices are exposed there and an 
 ## Design
 
 - **No database.** Zigbee2MQTT publishes its bridge topics as retained messages, so a fresh subscription yields a complete picture in a few hundred milliseconds. The server keeps only the latest payload per topic in memory.
-- **No daemon.** Pure stdio. It starts and dies with the MCP session.
+- **No daemon by default.** Over stdio it starts and dies with the MCP session. The optional [HTTP transport](#http-transport) runs it as a long-lived server instead.
 - **Correlated requests.** Every `bridge/request/*` carries a `transaction` id and is matched to its `bridge/response/*`, so concurrent calls cannot cross wires.
 - **Tiered writes.** Destructive operations are gated behind a write mode *and* an explicit `confirm` argument.
 
@@ -89,6 +89,49 @@ Add to your MCP configuration:
 | `Z2M_REQUEST_TIMEOUT_MS` | `15000` | Default bridge request timeout |
 | `Z2M_MQTT_REJECT_UNAUTHORIZED` | `true` | Set `false` for self-signed TLS |
 | `Z2M_MQTT_CA` / `_CERT` / `_KEY` | – | Paths to TLS material |
+| `Z2M_TRANSPORT` | `stdio` | `stdio` or `http` |
+| `Z2M_HTTP_HOST` | `127.0.0.1` | Address the HTTP transport binds to |
+| `Z2M_HTTP_PORT` | `3000` | Port the HTTP transport listens on |
+| `Z2M_HTTP_AUTH_TOKEN` | – | When set, HTTP requests must send `Authorization: Bearer <token>` |
+| `Z2M_HTTP_ALLOWED_HOSTS` | – | Comma-separated `Host` names the HTTP transport accepts |
+
+## HTTP transport
+
+Set `Z2M_TRANSPORT=http` to serve MCP over Streamable HTTP at `/mcp` instead of stdio, for clients that connect to a URL rather than start a process:
+
+```bash
+Z2M_TRANSPORT=http \
+Z2M_HTTP_AUTH_TOKEN="$(openssl rand -hex 32)" \
+Z2M_MQTT_URL=mqtt://192.168.1.10:1883 \
+npx zigbee2mqtt-mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "zigbee2mqtt": {
+      "type": "http",
+      "url": "http://127.0.0.1:3000/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+- **Stateless.** Every request stands alone, so there are no sessions to expire and any number of clients can use the one process. They share a single MQTT connection, which stays open between requests.
+- **Local by default.** It binds to `127.0.0.1` and refuses requests whose `Host` header is not a loopback name, which stops DNS rebinding from a web page. To reach it from other machines or containers, set `Z2M_HTTP_HOST=0.0.0.0` and a token.
+- **Bearer token.** With `Z2M_HTTP_AUTH_TOKEN` set, a request without that token gets `401`. Without it, anyone who can reach the port can use every tool in the active write mode; the server warns at startup when that port is not loopback-only.
+- **Host names.** `Z2M_HTTP_ALLOWED_HOSTS` replaces the accepted `Host` names, for example `z2m.internal,localhost` behind a reverse proxy or a container hostname.
+- **No TLS.** The token travels in clear text, so put a reverse proxy or tunnel that terminates HTTPS in front of anything beyond loopback.
+
+In a container, publish the port and bind to every interface:
+
+```bash
+docker run --rm -p 127.0.0.1:3000:3000 \
+  -e Z2M_TRANSPORT=http -e Z2M_HTTP_HOST=0.0.0.0 \
+  -e Z2M_HTTP_AUTH_TOKEN=... -e Z2M_MQTT_URL=mqtt://192.168.1.10:1883 \
+  zigbee2mqtt-mcp
+```
 
 ## Write modes
 
@@ -158,6 +201,7 @@ Some fields depend on your Zigbee2MQTT configuration. The server detects what is
 
 - The broker URL may carry credentials (`mqtt://user:pass@host`). They are redacted everywhere the URL is echoed back to a model or written to a log, and error text from the MQTT client is scrubbed before it leaves the process. Zigbee2MQTT logs its own broker URL at startup, so lines relayed by `z2m_get_logs` are scrubbed too.
 - `safe` mode can actuate anything on the mesh via `z2m_set_state`, including locks, valves and sirens. Use `off` if that matters.
+- The HTTP transport has no TLS of its own and no authentication unless `Z2M_HTTP_AUTH_TOKEN` is set. See [HTTP transport](#http-transport) before binding it beyond loopback.
 - `z2m_permit_join` opens the network to any nearby Zigbee device for the duration of the window. It is in `safe` because it is routine and reversible, but it is a security boundary.
 
 ## Example prompts

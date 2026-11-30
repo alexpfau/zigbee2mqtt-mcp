@@ -58,6 +58,54 @@ describe("loadConfig", () => {
     });
   });
 
+  it("defaults to stdio and a loopback HTTP address", () => {
+    withEnv(URL_ONLY, () => {
+      const config = loadConfig();
+      assert.equal(config.transport, "stdio");
+      assert.equal(config.httpHost, "127.0.0.1");
+      assert.equal(config.httpPort, 3000);
+      assert.equal(config.httpAuthToken, undefined);
+      assert.equal(config.httpAllowedHosts, undefined);
+    });
+  });
+
+  it("reads the HTTP transport settings", () => {
+    const env = {
+      ...URL_ONLY,
+      Z2M_TRANSPORT: "HTTP",
+      Z2M_HTTP_HOST: "0.0.0.0",
+      Z2M_HTTP_PORT: "8080",
+      Z2M_HTTP_AUTH_TOKEN: "s3cret",
+      Z2M_HTTP_ALLOWED_HOSTS: " z2m.internal, localhost ,",
+    };
+    withEnv(env, () => {
+      const config = loadConfig();
+      assert.equal(config.transport, "http");
+      assert.equal(config.httpHost, "0.0.0.0");
+      assert.equal(config.httpPort, 8080);
+      assert.equal(config.httpAuthToken, "s3cret");
+      assert.deepEqual(config.httpAllowedHosts, ["z2m.internal", "localhost"]);
+    });
+  });
+
+  it("rejects an unknown transport and an out-of-range port", () => {
+    withEnv({ ...URL_ONLY, Z2M_TRANSPORT: "sse" }, () => {
+      assert.throws(() => loadConfig(), /Z2M_TRANSPORT must be one of stdio, http/);
+    });
+    withEnv({ ...URL_ONLY, Z2M_HTTP_PORT: "65536" }, () => {
+      assert.throws(() => loadConfig(), /Z2M_HTTP_PORT must be a port/);
+    });
+  });
+
+  it("rejects a token no Bearer header could carry, without echoing it", () => {
+    withEnv({ ...URL_ONLY, Z2M_HTTP_AUTH_TOKEN: "two words" }, () => {
+      assert.throws(
+        () => loadConfig(),
+        (error: Error) => /must not contain whitespace/.test(error.message) && !error.message.includes("two words"),
+      );
+    });
+  });
+
   it("does not turn empty credentials into empty strings", () => {
     withEnv({ ...URL_ONLY, Z2M_MQTT_USERNAME: "", Z2M_MQTT_PASSWORD: "" }, () => {
       const config = loadConfig();

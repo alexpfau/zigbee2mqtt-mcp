@@ -1,0 +1,124 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
+import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { NextFunction, Request, Response } from "express";
+import type { Config, Logger } from "./config.js";
+
+export const MCP_PATH = "/mcp";
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
+
+export function isLoopback(host: string): boolean {
+  return LOOPBACK.has(host);
+}
+
+export interface HttpHandle {
+  /** The bound port, which differs from the configured one when that is 0. */
+  port: number;
+  close(): Promise<void>;
+}
+
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+/**
+ * Checks a presented token against the one configured token. Both are hashed
+ * first so the comparison takes the same time whatever their lengths.
+ */
+export function staticTokenVerifier(expected: string): OAuthTokenVerifier {
+  const want = digest(expected);
+  return {
+    async verifyAccessToken(token) {
+      if (!timingSafeEqual(digest(token), want)) {
+        throw new InvalidTokenError("Invalid token");
+      }
+      // A configured token never expires, but the SDK's middleware rejects
+      // tokens without an expiry, so report one an hour past each check.
+      return {
+        token,
+        clientId: "static-token",
+        scopes: [],
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      };
+    },
+  };
+}
+
+function jsonRpcError(res: Response, status: number, code: number, message: string): void {
+  res.status(status).json({ jsonrpc: "2.0", error: { code, message }, id: null });
+}
+
+/**
+ * Serves MCP over Streamable HTTP at /mcp. It is stateless: every request gets
+ * its own server and transport from `createServer`, so there are no sessions
+ * to expire and any number of clients can share the one process.
+ */
+export async function startHttp(
+  config: Config,
+  createServer: () => Server,
+  log: Logger,
+): Promise<HttpHandle> {
+  // With no explicit list the SDK only checks the Host header on loopback
+  // binds, which is where DNS rebinding applies.
+  const app = createMcpExpressApp({ host: config.httpHost, allowedHosts: config.httpAllowedHosts });
+
+  if (config.httpAuthToken) {
+    app.use(MCP_PATH, requireBearerAuth({ verifier: staticTokenVerifier(config.httpAuthToken) }));
+  } else if (!isLoopback(config.httpHost)) {
+    log.warn(
+      `listening on ${config.httpHost} without Z2M_HTTP_AUTH_TOKEN: anyone who can reach ` +
+        `the port can use every tool in write mode '${config.writeMode}'`,
+    );
+  }
+
+  app.post(MCP_PATH, async (req: Request, res: Response) => {
+    const server = createServer();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      log.error(`http request failed: ${(error as Error).message}`);
+      if (!res.headersSent) jsonRpcError(res, 500, -32603, "Internal server error");
+    }
+  });
+
+  // Stateless servers have no stream to open with GET and no session to end
+  // with DELETE.
+  app.all(MCP_PATH, (_req: Request, res: Response) => {
+    res.set("Allow", "POST");
+    jsonRpcError(res, 405, -32000, "Method not allowed");
+  });
+
+  // Express would otherwise answer a malformed body with an HTML page.
+  app.use((error: Error & { status?: number }, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) return next(error);
+    const status = error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
+    jsonRpcError(res, status, status === 500 ? -32603 : -32700, status === 500 ? "Internal server error" : "Invalid request body");
+  });
+
+  const listener = await new Promise<HttpServer>((resolve, reject) => {
+    const started = app.listen(config.httpPort, config.httpHost);
+    started.once("listening", () => resolve(started));
+    started.once("error", reject);
+  });
+
+  return {
+    port: (listener.address() as AddressInfo).port,
+    close: () =>
+      new Promise<void>((resolve) => {
+        listener.close(() => resolve());
+        // Idle keep-alive sockets would otherwise hold the listener open.
+        listener.closeAllConnections();
+      }),
+  };
+}

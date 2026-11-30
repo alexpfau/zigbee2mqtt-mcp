@@ -273,6 +273,30 @@ const MUTANTS = [
     from: "const best = inbound.sort((a, b) => (b.linkquality ?? 0) - (a.linkquality ?? 0))[0];",
     to: "const best = inbound.sort((a, b) => (a.linkquality ?? 0) - (b.linkquality ?? 0))[0];",
   },
+  {
+    name: "http accepts any bearer token",
+    file: "src/http.ts",
+    from: "if (!timingSafeEqual(digest(token), want)) {",
+    to: "if (false) {",
+  },
+  {
+    name: "http auth token configured but not enforced",
+    file: "src/http.ts",
+    from: "if (config.httpAuthToken) {",
+    to: 'if (config.httpAuthToken === "") {',
+  },
+  {
+    name: "http loopback bind accepts any Host header",
+    file: "src/http.ts",
+    from: "createMcpExpressApp({ host: config.httpHost, allowedHosts: config.httpAllowedHosts })",
+    to: 'createMcpExpressApp({ host: "0.0.0.0", allowedHosts: config.httpAllowedHosts })',
+  },
+  {
+    name: "http port upper bound dropped",
+    file: "src/config.ts",
+    from: "if (value > 65_535) {",
+    to: "if (false) {",
+  },
 ];
 
 const filter = process.argv[2];

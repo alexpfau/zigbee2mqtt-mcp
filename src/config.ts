@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 export type WriteMode = "off" | "safe" | "full";
 export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
+export type Transport = "stdio" | "http";
 
 export interface Config {
   mqttUrl: string;
@@ -23,6 +24,14 @@ export interface Config {
   lowBatteryThreshold: number;
   /** Hours without a message before a device is reported as stale. */
   staleHours: number;
+  transport: Transport;
+  /** Address the HTTP transport binds to. */
+  httpHost: string;
+  httpPort: number;
+  /** When set, HTTP requests must present it as a Bearer token. */
+  httpAuthToken?: string;
+  /** Host header names the HTTP transport accepts; unset leaves the default. */
+  httpAllowedHosts?: string[];
 }
 
 function int(name: string, fallback: number): number {
@@ -65,6 +74,33 @@ function oneOf<T extends string>(name: string, allowed: readonly T[], fallback: 
   return value;
 }
 
+function port(name: string, fallback: number): number {
+  const value = int(name, fallback);
+  if (value > 65_535) {
+    throw new Error(`${name} must be a port from 0 to 65535, got ${value}`);
+  }
+  return value;
+}
+
+function list(name: string): string[] | undefined {
+  const items = (process.env[name] ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : undefined;
+}
+
+function token(name: string): string | undefined {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  // A Bearer token is a single word, so one with whitespace could never match
+  // and would lock every client out. The value is not echoed back.
+  if (/\s/.test(raw)) {
+    throw new Error(`${name} must not contain whitespace`);
+  }
+  return raw;
+}
+
 export const MISSING_MQTT_URL =
   "Z2M_MQTT_URL is not set, e.g. mqtt://192.168.1.10:1883 " +
   "(mqtt://, mqtts://, ws:// and wss:// are supported). " +
@@ -98,13 +134,18 @@ export function loadConfig({ requireMqttUrl = true } = {}): Config {
     weakLinkThreshold: int("Z2M_WEAK_LINK_THRESHOLD", 30),
     lowBatteryThreshold: int("Z2M_LOW_BATTERY_THRESHOLD", 20),
     staleHours: int("Z2M_STALE_HOURS", 24),
+    transport: oneOf("Z2M_TRANSPORT", ["stdio", "http"] as const, "stdio"),
+    httpHost: process.env.Z2M_HTTP_HOST || "127.0.0.1",
+    httpPort: port("Z2M_HTTP_PORT", 3000),
+    httpAuthToken: token("Z2M_HTTP_AUTH_TOKEN"),
+    httpAllowedHosts: list("Z2M_HTTP_ALLOWED_HOSTS"),
   };
 }
 
 const LEVELS: Record<LogLevel, number> = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
 
 /**
- * stdio transport owns stdout, so every diagnostic must go to stderr.
+ * The stdio transport owns stdout, so every diagnostic must go to stderr.
  */
 export function createLogger(level: LogLevel) {
   const emit = (at: LogLevel, args: unknown[]) => {
