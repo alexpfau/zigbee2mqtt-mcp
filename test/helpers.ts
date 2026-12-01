@@ -14,6 +14,9 @@ export function config(overrides: Partial<Config> = {}): Config {
     weakLinkThreshold: 30,
     lowBatteryThreshold: 20,
     staleHours: 24,
+    transport: "stdio",
+    httpHost: "127.0.0.1",
+    httpPort: 0,
     ...overrides,
   };
 }

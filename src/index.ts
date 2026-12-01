@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Z2MClient } from "./client.js";
 import { createLogger, loadConfig, type Config } from "./config.js";
+import { MCP_PATH, startHttp, type HttpHandle } from "./http.js";
 import { redactUrl } from "./redact.js";
-import { render, toolErrorText } from "./render.js";
+import { createServer } from "./server.js";
 import { selectTools, type ToolContext } from "./tools.js";
 
 const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
@@ -27,72 +26,28 @@ async function main(): Promise<void> {
   const ctx: ToolContext = { client, config, configError };
 
   const tools = selectTools(config.writeMode);
-  const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
   log.info(
     `write mode '${config.writeMode}' exposes ${tools.length} tools against ` +
       `${redactUrl(config.mqttUrl)} (base topic '${config.baseTopic}')`,
   );
 
-  const server = new Server(
-    { name: "zigbee2mqtt-mcp", version },
-    { capabilities: { tools: {} } },
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map(({ name, description, inputSchema, annotations }) => ({
-      name,
-      description,
-      inputSchema,
-      annotations,
-    })),
-  }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const tool = byName.get(request.params.name);
-
-    // The connection diagnostic has to survive a missing URL: that is the most
-    // common misconfiguration, and it is the tool a user reaches for.
-    if (configError && !tool?.runsUnconfigured) {
-      return {
-        isError: true,
-        content: [{ type: "text" as const, text: configError }],
-      };
-    }
-
-    if (!tool) {
-      const known = [...byName.keys()].join(", ");
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text" as const,
-            text:
-              `Unknown tool '${request.params.name}'. Available tools: ${known}. ` +
-              `Write mode is '${config.writeMode}'; raise Z2M_WRITE_MODE to expose more.`,
-          },
-        ],
-      };
-    }
-
-    try {
-      const result = await tool.handler(request.params.arguments ?? {}, ctx);
-      return {
-        content: [{ type: "text" as const, text: render(result) }],
-      };
-    } catch (error) {
-      const text = toolErrorText(tool.name, error, config);
-      log.error(text);
-      return { isError: true, content: [{ type: "text" as const, text }] };
-    }
-  });
-
+  let http: HttpHandle | undefined;
   const shutdown = async () => {
+    await http?.close().catch(() => undefined);
     await client.disconnect().catch(() => undefined);
     process.exit(0);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+
+  if (config.transport === "http") {
+    http = await startHttp(config, () => createServer(ctx, tools, log, version), log);
+    log.info(`ready on http://${config.httpHost}:${http.port}${MCP_PATH}`);
+    return;
+  }
+
+  const server = createServer(ctx, tools, log, version);
   // The open MQTT socket keeps the event loop alive, so the process would
   // otherwise outlive the client that spawned it.
   server.onclose = shutdown;
