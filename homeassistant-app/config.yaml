@@ -3,7 +3,7 @@
 name: Zigbee2MQTT MCP
 # Kept equal to package.json and server.json; CI checks it. The release
 # workflow publishes the image for this version.
-version: "0.8.0"
+version: "0.8.1"
 slug: zigbee2mqtt_mcp
 description: >-
   Lets Assist and other AI assistants check and administer your Zigbee2MQTT
