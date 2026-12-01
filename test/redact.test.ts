@@ -69,6 +69,11 @@ describe("scrubSecrets", () => {
     assert.equal(out, "Invalid URL: ws://::1:1883/mqtt?***");
   });
 
+  it("does not take an @ in the query for userinfo", () => {
+    const out = scrubSecrets("wss://broker.example?user=alice@example.com&token=example-secret", { password: undefined });
+    assert.equal(out, "wss://broker.example?***");
+  });
+
   it("leaves the query of other URLs alone", () => {
     const text = "OTA image at https://example.com/fw.ota?v=2";
     assert.equal(scrubSecrets(text, { password: undefined }), text);

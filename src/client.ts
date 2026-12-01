@@ -6,6 +6,13 @@ import { classifyTopic } from "./topics.js";
 /** How long a clean disconnect may wait for the broker before giving up. */
 const DISCONNECT_GRACE_MS = 2_000;
 
+export interface ClientOptions {
+  /** Opens the MQTT connection; tests pass a fake client. */
+  dial?: (url: string, options: IClientOptions) => MqttClient;
+  /** How long a clean disconnect may wait for the broker; tests shorten it. */
+  disconnectGraceMs?: number;
+}
+
 export interface BridgeResponse<T = unknown> {
   status: "ok" | "error";
   data?: T;
@@ -115,14 +122,17 @@ export class Z2MClient {
   /** Never interpolate config.mqttUrl into a message; it may carry credentials. */
   private readonly safeUrl: string;
 
+  private readonly dial: (url: string, options: IClientOptions) => MqttClient;
+  private readonly disconnectGraceMs: number;
+
   constructor(
     private readonly config: Config,
     private readonly log: Logger,
-    /** Opens the MQTT connection; tests pass a fake client. */
-    private readonly dial: (url: string, options: IClientOptions) => MqttClient = (url, options) =>
-      mqtt.connect(url, options),
+    { dial = (url, options) => mqtt.connect(url, options), disconnectGraceMs = DISCONNECT_GRACE_MS }: ClientOptions = {},
   ) {
     this.safeUrl = redactUrl(config.mqttUrl);
+    this.dial = dial;
+    this.disconnectGraceMs = disconnectGraceMs;
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -281,8 +291,13 @@ export class Z2MClient {
     client.removeAllListeners("error");
     client.on("error", () => undefined);
     // A broker that never acknowledges must not hold up shutdown either.
+    // mqtt.js keeps waiting for the acknowledgment, and a second end(true)
+    // does not cut that short, so the socket underneath is closed instead.
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, DISCONNECT_GRACE_MS);
+      const timer = setTimeout(() => {
+        client.stream?.destroy();
+        resolve();
+      }, this.disconnectGraceMs);
       client.end(false, {}, () => {
         clearTimeout(timer);
         resolve();

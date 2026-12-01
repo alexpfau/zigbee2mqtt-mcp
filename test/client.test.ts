@@ -100,6 +100,16 @@ describe("Z2MClient message handling", () => {
     assert.deepEqual(event?.data, { friendly_name: "lamp" });
   });
 
+  it("scrubs a token out of a relayed log line whose query holds an @", () => {
+    const { c, feed } = client();
+    feed("zigbee2mqtt/bridge/logging", {
+      level: "info",
+      message: "Connecting to MQTT server at wss://broker.example?user=alice@example.com&token=example-secret",
+    });
+    const [entry] = c.recentLogs();
+    assert.equal(entry!.message, "Connecting to MQTT server at wss://broker.example?***");
+  });
+
   it("scrubs credentials out of relayed bridge logs", () => {
     // Zigbee2MQTT logs its own broker URL at startup, credentials included,
     // and z2m_get_logs hands those lines to the model verbatim.
@@ -303,7 +313,9 @@ class FakeMqtt extends EventEmitter {
 describe("Z2MClient.connect", () => {
   it("makes a caller that arrives mid-connect wait for the retained bridge topics", async () => {
     const fake = new FakeMqtt();
-    const c = new Z2MClient(config({ connectTimeoutMs: 5_000 }), createLogger("silent"), () => fake as unknown as MqttClient);
+    const c = new Z2MClient(config({ connectTimeoutMs: 5_000 }), createLogger("silent"), {
+      dial: () => fake as unknown as MqttClient,
+    });
     const first = c.snapshot();
     fake.accept();
 
@@ -393,5 +405,106 @@ describe("Z2MClient shutdown", () => {
       c.connect(),
       (error: Error) => /failed: .*Invalid URL/.test(error.message) && !error.message.includes("example-secret"),
     );
+  });
+});
+
+/** An MQTT packet: fixed header with the remaining length, then the body. */
+function mqttPacket(header: number, body: Buffer): Buffer {
+  const length: number[] = [];
+  let rest = body.length;
+  do {
+    let byte = rest % 128;
+    rest = Math.floor(rest / 128);
+    if (rest > 0) byte |= 0x80;
+    length.push(byte);
+  } while (rest > 0);
+  return Buffer.concat([Buffer.from([header, ...length]), body]);
+}
+
+function retained(topic: string, payload: unknown): Buffer {
+  const name = Buffer.from(topic);
+  const size = Buffer.alloc(2);
+  size.writeUInt16BE(name.length);
+  return mqttPacket(0x31, Buffer.concat([size, name, Buffer.from(JSON.stringify(payload))]));
+}
+
+/**
+ * A TCP stub that completes the handshake and hands out retained bridge
+ * topics, but never acknowledges a QoS 1 publish.
+ */
+async function noPubackBroker() {
+  const stats = { publishes: 0, open: 0 };
+  const sockets = new Set<Socket>();
+  const server = createTcpServer((socket) => {
+    stats.open++;
+    sockets.add(socket);
+    let pending = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 2) {
+        let length = 0;
+        let factor = 1;
+        let index = 1;
+        let byte: number;
+        do {
+          byte = pending[index++]!;
+          length += (byte & 0x7f) * factor;
+          factor *= 128;
+        } while (byte & 0x80 && index < pending.length);
+        if (pending.length < index + length) break;
+        const type = pending[0]! >> 4;
+        const body = pending.subarray(index, index + length);
+        pending = pending.subarray(index + length);
+        if (type === 1) socket.write(Buffer.from([0x20, 0x02, 0x00, 0x00]));
+        if (type === 8) {
+          socket.write(Buffer.from([0x90, 0x03, body[0]!, body[1]!, 0x01]));
+          socket.write(retained("zigbee2mqtt/bridge/info", { version: "2.6.3" }));
+          socket.write(retained("zigbee2mqtt/bridge/devices", [{ ieee_address: "0x1", type: "Router", friendly_name: "plug" }]));
+        }
+        if (type === 3) stats.publishes++;
+        if (type === 12) socket.write(Buffer.from([0xd0, 0x00]));
+      }
+    });
+    socket.on("error", () => undefined);
+    socket.on("close", () => {
+      stats.open--;
+      sockets.delete(socket);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as { port: number }).port,
+    stats,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+describe("Z2MClient shutdown with a publish in flight", () => {
+  it("closes the socket when the broker never acknowledges the publish", { timeout: 5_000 }, async () => {
+    const broker = await noPubackBroker();
+    try {
+      const c = new Z2MClient(
+        // Long enough to outlast the disconnect, short enough not to hold the run.
+        config({ mqttUrl: `mqtt://127.0.0.1:${broker.port}`, requestTimeoutMs: 1_500 }),
+        createLogger("silent"),
+        { disconnectGraceMs: 200 },
+      );
+      await c.connect();
+      void c.publish("zigbee2mqtt/bridge/request/health_check", {}).catch(() => undefined);
+      while (broker.stats.publishes === 0) await pause(5);
+      assert.equal(broker.stats.open, 1);
+
+      const started = Date.now();
+      await c.disconnect();
+      assert.ok(Date.now() - started < 1_000, `disconnect took ${Date.now() - started} ms`);
+      for (let i = 0; i < 100 && broker.stats.open > 0; i++) await pause(10);
+      assert.equal(broker.stats.open, 0, "the socket stayed open after disconnect");
+    } finally {
+      await broker.close();
+    }
   });
 });

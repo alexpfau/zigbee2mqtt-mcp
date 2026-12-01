@@ -298,6 +298,18 @@ const MUTANTS = [
     to: "reject(error as Error);",
   },
   {
+    name: "scrub takes an @ in a query for userinfo",
+    file: "src/redact.ts",
+    from: "[^/?#@\\s]+@/gi",
+    to: "[^/@\\s]+@/gi",
+  },
+  {
+    name: "client leaves the socket open when the grace period runs out",
+    file: "src/client.ts",
+    from: "client.stream?.destroy();",
+    to: "",
+  },
+  {
     name: "scrub keeps the query of a broker URL",
     file: "src/redact.ts",
     from: '.replace(BROKER_QUERY, "$1?***")',

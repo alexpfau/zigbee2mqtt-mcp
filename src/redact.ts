@@ -3,8 +3,11 @@ import type { Config } from "./config.js";
 /** Schemes mqtt.js accepts. Anything else is not a broker URL we should echo. */
 const BROKER_SCHEME = /^(mqtt|mqtts|tcp|tls|ssl|ws|wss):\/\//i;
 
-/** Any URL userinfo, whatever the scheme. */
-const USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+/**
+ * Any URL userinfo, whatever the scheme. It ends where the authority does, so
+ * an @ in a query (?user=alice@example.com) is not taken for one.
+ */
+const USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s]+@/gi;
 
 /** The query or fragment of a broker URL, where ws brokers take tokens. */
 const BROKER_QUERY = /\b((?:mqtts?|tcp|tls|ssl|wss?):\/\/[^\s?#'"]*)[?#][^\s'"]*/gi;
