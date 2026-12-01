@@ -111,6 +111,9 @@ export class Z2MClient {
   constructor(
     private readonly config: Config,
     private readonly log: Logger,
+    /** Opens the MQTT connection; tests pass a fake client. */
+    private readonly dial: (url: string, options: IClientOptions) => MqttClient = (url, options) =>
+      mqtt.connect(url, options),
   ) {
     this.safeUrl = redactUrl(config.mqttUrl);
   }
@@ -118,18 +121,20 @@ export class Z2MClient {
   // ---------------------------------------------------------------- lifecycle
 
   async connect(): Promise<void> {
+    // Checked first: the client reports connected as soon as the broker
+    // accepts it, before the subscription and the retained bridge topics are
+    // in. A second caller in that window would read an empty cache.
+    if (this.connectPromise) return this.connectPromise;
     if (this.client?.connected) return;
-    // A client that exists but is not connected is mid-reconnect. Dialling
+    // A client that exists but is not connected is mid-reconnect. Dialing
     // again would orphan it and flap the shared client ID on the broker.
-    if (this.client && !this.connectPromise) {
+    if (this.client) {
       await this.awaitReconnect();
       return;
     }
-    if (!this.connectPromise) {
-      this.connectPromise = this.doConnect().finally(() => {
-        this.connectPromise = null;
-      });
-    }
+    this.connectPromise = this.doConnect().finally(() => {
+      this.connectPromise = null;
+    });
     return this.connectPromise;
   }
 
@@ -152,7 +157,7 @@ export class Z2MClient {
 
     return new Promise((resolve, reject) => {
       this.log.debug(`connecting to ${this.safeUrl}`);
-      const client = mqtt.connect(config.mqttUrl, options);
+      const client = this.dial(config.mqttUrl, options);
       this.client = client;
 
       let settled = false;
@@ -429,7 +434,7 @@ export class Z2MClient {
     if (!client) throw new Error("MQTT client is not connected");
     const body = typeof payload === "string" ? payload : JSON.stringify(payload);
     return new Promise((resolve, reject) => {
-      // Settles only on the QoS 1 acknowledgement, which never arrives if the
+      // Settles only on the QoS 1 acknowledgment, which never arrives if the
       // broker drops mid-publish, so bound it like request() does.
       const timer = setTimeout(
         () =>

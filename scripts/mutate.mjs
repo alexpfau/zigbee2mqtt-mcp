@@ -4,7 +4,7 @@
  *
  * A passing test suite only proves the tests ran. This deliberately breaks the
  * source one change at a time and asserts the suite notices each one. A mutant
- * that survives marks behaviour nothing actually tests.
+ * that survives marks behavior nothing actually tests.
  *
  *   node scripts/mutate.mjs            # every mutant
  *   node scripts/mutate.mjs redact     # only mutants whose name matches
@@ -274,6 +274,12 @@ const MUTANTS = [
     to: "const best = inbound.sort((a, b) => (a.linkquality ?? 0) - (b.linkquality ?? 0))[0];",
   },
   {
+    name: "client trusts 'connected' while a connect is still in flight",
+    file: "src/client.ts",
+    from: "if (this.connectPromise) return this.connectPromise;\n    if (this.client?.connected) return;",
+    to: "if (this.client?.connected) return;\n    if (this.connectPromise) return this.connectPromise;",
+  },
+  {
     name: "http accepts any bearer token",
     file: "src/http.ts",
     from: "if (!timingSafeEqual(digest(token), want)) {",
@@ -427,7 +433,7 @@ for (const mutant of selected) {
 
 console.log(`\nkilled ${killed.length}/${selected.length}`);
 if (survived.length > 0) {
-  console.log("\nsurviving mutants — this behaviour is not covered by a test:");
+  console.log("\nsurviving mutants — this behavior is not covered by a test:");
   for (const name of survived) console.log(`  - ${name}`);
   process.exit(1);
 }

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
+import type { MqttClient } from "mqtt";
 import { Z2MClient, waiterKey, type BridgeResponse } from "../src/client.js";
 import { createLogger, type Config } from "../src/config.js";
 import { config } from "./helpers.js";
@@ -142,7 +144,7 @@ describe("Z2MClient message handling", () => {
     assert.equal(c.status().cached.bridge_topics, 1, "a malformed bridge payload was dropped entirely");
   });
 
-  it("honours a custom base topic", () => {
+  it("honors a custom base topic", () => {
     const { c, feed } = client({ baseTopic: "z2m/prod" });
     feed("z2m/prod/bridge/info", { version: "1" });
     feed("zigbee2mqtt/bridge/info", { version: "1" });
@@ -165,8 +167,8 @@ describe("Z2MClient.status", () => {
 
   it("never includes the configured password", () => {
     const { c } = client({ username: "alice", password: "hunter2" });
-    const serialised = JSON.stringify(c.status());
-    assert.ok(!serialised.includes("hunter2"), "password leaked");
+    const serialized = JSON.stringify(c.status());
+    assert.ok(!serialized.includes("hunter2"), "password leaked");
     assert.equal(c.status().authenticated, true);
   });
 
@@ -267,5 +269,57 @@ describe("bridge request correlation", () => {
 
   it("keys a numeric transaction the same way as a string", () => {
     assert.equal(waiterKey("device/rename", 7), waiterKey("device/rename", "7"));
+  });
+});
+
+/** Stands in for mqtt.js, so a test can stop between the connection's steps. */
+class FakeMqtt extends EventEmitter {
+  connected = false;
+  completeSubscribe?: () => void;
+
+  subscribe(_topic: string, _options: unknown, callback: (error?: Error) => void) {
+    this.completeSubscribe = () => callback();
+    return this;
+  }
+
+  end(_force?: boolean, _options?: unknown, callback?: () => void) {
+    this.connected = false;
+    callback?.();
+    return this;
+  }
+
+  /** The broker accepts the connection; the subscription is still pending. */
+  accept() {
+    this.connected = true;
+    this.emit("connect");
+  }
+
+  deliver(topic: string, payload: unknown) {
+    this.emit("message", topic, Buffer.from(JSON.stringify(payload)));
+  }
+}
+
+describe("Z2MClient.connect", () => {
+  it("makes a caller that arrives mid-connect wait for the retained bridge topics", async () => {
+    const fake = new FakeMqtt();
+    const c = new Z2MClient(config({ connectTimeoutMs: 5_000 }), createLogger("silent"), () => fake as unknown as MqttClient);
+    const first = c.snapshot();
+    fake.accept();
+
+    let secondDone = false;
+    const second = c.snapshot().then((snap) => {
+      secondDone = true;
+      return snap;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(secondDone, false, "the second caller returned before the bridge topics arrived");
+
+    fake.completeSubscribe!();
+    fake.deliver("zigbee2mqtt/bridge/info", { version: "2.6.3" });
+    fake.deliver("zigbee2mqtt/bridge/devices", [{ ieee_address: "0x1", type: "Router", friendly_name: "plug" }]);
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.devices.length, 1);
+    assert.equal(b.devices.length, 1);
+    await c.disconnect();
   });
 });
