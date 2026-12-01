@@ -3,6 +3,9 @@ import type { Config, Logger } from "./config.js";
 import { redactUrl, scrubSecrets } from "./redact.js";
 import { classifyTopic } from "./topics.js";
 
+/** How long a clean disconnect may wait for the broker before giving up. */
+const DISCONNECT_GRACE_MS = 2_000;
+
 export interface BridgeResponse<T = unknown> {
   status: "ok" | "error";
   data?: T;
@@ -97,6 +100,10 @@ export class Z2MClient {
   private lastMessageAt = 0;
   private bridgeRevision = 0;
   private brokerHandshake = false;
+  /** Set by disconnect(): the process is shutting down, so no new connection. */
+  private closed = false;
+  /** Fails the connection being set up, if any. */
+  private abortConnect: ((error: Error) => void) | null = null;
 
   private readonly bridge = new Map<string, unknown>();
   private readonly deviceState = new Map<string, Record<string, unknown>>();
@@ -121,6 +128,7 @@ export class Z2MClient {
   // ---------------------------------------------------------------- lifecycle
 
   async connect(): Promise<void> {
+    if (this.closed) throw new Error("The MQTT client has been shut down");
     // Checked first: the client reports connected as soon as the broker
     // accepts it, before the subscription and the retained bridge topics are
     // in. A second caller in that window would read an empty cache.
@@ -157,7 +165,14 @@ export class Z2MClient {
 
     return new Promise((resolve, reject) => {
       this.log.debug(`connecting to ${this.safeUrl}`);
-      const client = this.dial(config.mqttUrl, options);
+      let client: MqttClient;
+      try {
+        client = this.dial(config.mqttUrl, options);
+      } catch (error) {
+        // mqtt.js throws on a URL it cannot parse, quoting it with any token.
+        reject(new Error(`MQTT connection to ${this.safeUrl} failed: ${scrubSecrets((error as Error).message, config)}`));
+        return;
+      }
       this.client = client;
 
       let settled = false;
@@ -165,10 +180,12 @@ export class Z2MClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.abortConnect = null;
         client.end(true);
-        this.client = null;
+        if (this.client === client) this.client = null;
         reject(error);
       };
+      this.abortConnect = fail;
 
       const timer = setTimeout(
         () => fail(new Error(`Timed out connecting to ${this.safeUrl} after ${config.connectTimeoutMs}ms`)),
@@ -200,6 +217,7 @@ export class Z2MClient {
               if (settled) return;
               settled = true;
               clearTimeout(timer);
+              this.abortConnect = null;
               resolve();
             })
             .catch(fail);
@@ -249,7 +267,12 @@ export class Z2MClient {
     }
   }
 
+  /** Closes the connection for good; later calls to connect() fail. */
   async disconnect(): Promise<void> {
+    this.closed = true;
+    // A connection still being set up may wait forever for a SUBACK, and a
+    // graceful end would wait with it, so it is dropped at once.
+    this.abortConnect?.(new Error(`Disconnected from ${this.safeUrl} while connecting`));
     const client = this.client;
     this.client = null;
     if (!client) return;
@@ -257,7 +280,14 @@ export class Z2MClient {
     // otherwise surface a spurious 'write after end'.
     client.removeAllListeners("error");
     client.on("error", () => undefined);
-    await new Promise<void>((resolve) => client.end(false, {}, () => resolve()));
+    // A broker that never acknowledges must not hold up shutdown either.
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, DISCONNECT_GRACE_MS);
+      client.end(false, {}, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
 
   // ----------------------------------------------------------------- messages

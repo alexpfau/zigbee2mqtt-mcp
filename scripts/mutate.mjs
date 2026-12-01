@@ -90,8 +90,8 @@ const MUTANTS = [
   {
     name: "userinfo scrubbing removed",
     file: "src/redact.ts",
-    from: 'let out = text.replace(USERINFO, "$1***@");',
-    to: "let out = text;",
+    from: 'text.replace(USERINFO, "$1***@").replace(BROKER_QUERY',
+    to: "text.replace(BROKER_QUERY",
   },
   {
     name: "bare password no longer scrubbed",
@@ -278,6 +278,42 @@ const MUTANTS = [
     file: "src/client.ts",
     from: "if (this.connectPromise) return this.connectPromise;\n    if (this.client?.connected) return;",
     to: "if (this.client?.connected) return;\n    if (this.connectPromise) return this.connectPromise;",
+  },
+  {
+    name: "client ends a half-open connection gracefully at shutdown",
+    file: "src/client.ts",
+    from: "this.abortConnect?.(new Error(`Disconnected from ${this.safeUrl} while connecting`));",
+    to: "",
+  },
+  {
+    name: "client dials again after shutdown",
+    file: "src/client.ts",
+    from: 'if (this.closed) throw new Error("The MQTT client has been shut down");',
+    to: "",
+  },
+  {
+    name: "client passes mqtt.js's URL error on raw",
+    file: "src/client.ts",
+    from: "reject(new Error(`MQTT connection to ${this.safeUrl} failed: ${scrubSecrets((error as Error).message, config)}`));",
+    to: "reject(error as Error);",
+  },
+  {
+    name: "scrub keeps the query of a broker URL",
+    file: "src/redact.ts",
+    from: '.replace(BROKER_QUERY, "$1?***")',
+    to: "",
+  },
+  {
+    name: "ha broker check logs reasons unscrubbed",
+    file: "src/ha/app.ts",
+    from: "reason = scrubSecrets((error as Error).message, config);",
+    to: "reason = (error as Error).message;",
+  },
+  {
+    name: "ha broker check sleeps through shutdown",
+    file: "src/ha/app.ts",
+    from: "await sleep(delayMs, undefined, { signal }).catch(() => undefined);",
+    to: "await sleep(delayMs);",
   },
   {
     name: "http accepts any bearer token",

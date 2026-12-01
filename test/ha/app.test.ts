@@ -28,18 +28,21 @@ const MOSQUITTO = { host: "core-mosquitto", port: 1883, ssl: false, protocol: "3
 const BROKER: Broker = { url: "mqtt://core-mosquitto:1883", username: "addons", password: "pw", source: "service" };
 const LIST = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
-function recorder(): Logger & { warnings: string[]; errors: string[]; infos: string[] } {
+function recorder(): Logger & { warnings: string[]; errors: string[]; infos: string[]; debugs: string[] } {
   const warnings: string[] = [];
   const errors: string[] = [];
   const infos: string[] = [];
+  const debugs: string[] = [];
   return {
     ...createLogger("silent"),
     warn: (...args: unknown[]) => void warnings.push(args.join(" ")),
     error: (...args: unknown[]) => void errors.push(args.join(" ")),
     info: (...args: unknown[]) => void infos.push(args.join(" ")),
+    debug: (...args: unknown[]) => void debugs.push(args.join(" ")),
     warnings,
     errors,
     infos,
+    debugs,
   };
 }
 
@@ -242,6 +245,7 @@ async function toolNames(response: Response): Promise<string[]> {
 }
 
 describe("broker check", () => {
+  const BROKER_CONFIG = { mqttUrl: "mqtt://b:1883", baseTopic: "zigbee2mqtt" };
   const BRIDGE = {
     info: { version: "2.6.3" },
     devices: [{ type: "Coordinator" }, { type: "Router" }, { type: "EndDevice" }],
@@ -249,7 +253,11 @@ describe("broker check", () => {
 
   it("logs the broker, the Zigbee2MQTT version and the device count once connected", async () => {
     const log = recorder();
-    const result = await checkBroker({ snapshot: async () => BRIDGE }, "mqtt://addons:pw@core-mosquitto:1883", "zigbee2mqtt", log);
+    const result = await checkBroker(
+      { snapshot: async () => BRIDGE },
+      { mqttUrl: "mqtt://addons:pw@core-mosquitto:1883", baseTopic: "zigbee2mqtt" },
+      log,
+    );
     assert.equal(result.ok, true);
     assert.equal(log.infos[0], result.message);
     assert.match(result.message, /connected to mqtt:\/\/[^ ]*core-mosquitto:1883; Zigbee2MQTT 2\.6\.3 answers under 'zigbee2mqtt' with 2 devices\.$/);
@@ -260,7 +268,7 @@ describe("broker check", () => {
     let calls = 0;
     const probe = { snapshot: async () => (++calls < 3 ? Promise.reject(new Error("connect ECONNREFUSED")) : BRIDGE) };
     const log = recorder();
-    const result = await checkBroker(probe, "mqtt://b:1883", "zigbee2mqtt", log, { attempts: 3, delayMs: 0 });
+    const result = await checkBroker(probe, BROKER_CONFIG, log, { attempts: 3, delayMs: 0 });
     assert.equal(result.ok, true);
     assert.equal(calls, 3);
     assert.deepEqual(log.errors, []);
@@ -275,11 +283,51 @@ describe("broker check", () => {
       },
     };
     const log = recorder();
-    const result = await checkBroker(probe, "mqtt://b:1883", "zigbee2mqtt", log, { attempts: 2, delayMs: 0 });
+    const result = await checkBroker(probe, BROKER_CONFIG, log, { attempts: 2, delayMs: 0 });
     assert.equal(result.ok, false);
     assert.equal(calls, 2);
     assert.deepEqual(log.errors, [result.message]);
     assert.match(result.message, /^MQTT broker: not working: .*Not authorized\. Tools fail until this is fixed\. Check mqtt_url/);
+  });
+
+  it("keeps the broker login and a URL token out of every line it logs", async () => {
+    const config = {
+      mqttUrl: "ws://u:hunter2secret@[::1]:1883/mqtt?token=example-secret",
+      baseTopic: "zigbee2mqtt",
+      password: "hunter2secret",
+    };
+    // mqtt.js quotes the URL it could not parse, brackets dropped.
+    const probe = {
+      snapshot: async () => {
+        throw new SyntaxError("Invalid URL: ws://u:hunter2secret@::1:1883/mqtt?token=example-secret");
+      },
+    };
+    const log = recorder();
+    const result = await checkBroker(probe, config, log, { attempts: 2, delayMs: 0 });
+    const logged = [...log.debugs, ...log.errors, result.message].join("\n");
+    assert.ok(log.debugs.length > 0 && log.errors.length > 0);
+    assert.ok(!logged.includes("example-secret") && !logged.includes("hunter2secret"), logged);
+    assert.match(result.message, /Invalid URL: ws:\/\/\*\*\*@::1:1883\/mqtt\?\*\*\*/);
+  });
+
+  it("stops between tries when shutdown begins", { timeout: 2_000 }, async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const probe = {
+      snapshot: async () => {
+        calls++;
+        throw new Error("connect ECONNREFUSED");
+      },
+    };
+    const log = recorder();
+    const pending = checkBroker(probe, BROKER_CONFIG, log, { attempts: 3, delayMs: 60_000, signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    const result = await pending;
+    assert.equal(calls, 1);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /stopped by shutdown/);
+    assert.deepEqual(log.errors, []);
   });
 });
 

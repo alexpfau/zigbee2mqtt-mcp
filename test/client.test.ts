@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { describe, it } from "node:test";
 import type { MqttClient } from "mqtt";
 import { Z2MClient, waiterKey, type BridgeResponse } from "../src/client.js";
@@ -321,5 +322,76 @@ describe("Z2MClient.connect", () => {
     assert.equal(a.devices.length, 1);
     assert.equal(b.devices.length, 1);
     await c.disconnect();
+  });
+});
+
+/**
+ * A TCP stub that accepts an MQTT connection but never acknowledges the
+ * subscription, like a broker that stalls mid-handshake.
+ */
+async function stallingBroker() {
+  const stats = { connections: 0, subscribes: 0 };
+  const sockets = new Set<Socket>();
+  const server = createTcpServer((socket) => {
+    stats.connections++;
+    sockets.add(socket);
+    socket.on("data", (chunk) => {
+      // CONNECT gets a CONNACK; SUBSCRIBE (0x82) gets nothing.
+      if (chunk[0]! >> 4 === 1) socket.write(Buffer.from([0x20, 0x02, 0x00, 0x00]));
+      if (chunk[0] === 0x82) stats.subscribes++;
+    });
+    socket.on("error", () => undefined);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as { port: number }).port,
+    stats,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("Z2MClient shutdown", () => {
+  it("drops a connection still waiting for its subscription, and opens no more", { timeout: 5_000 }, async () => {
+    const broker = await stallingBroker();
+    try {
+      const c = new Z2MClient(
+        config({ mqttUrl: `mqtt://127.0.0.1:${broker.port}`, connectTimeoutMs: 10_000 }),
+        createLogger("silent"),
+      );
+      const pending = c.connect().then(
+        () => "connected",
+        (error: Error) => error.message,
+      );
+      while (broker.stats.subscribes === 0) await pause(5);
+
+      const started = Date.now();
+      await c.disconnect();
+      assert.ok(Date.now() - started < 1_000, `disconnect took ${Date.now() - started} ms`);
+      assert.match(await pending, /Disconnected from .* while connecting/);
+      await assert.rejects(c.connect(), /shut down/);
+      await pause(100);
+      assert.equal(broker.stats.connections, 1);
+    } finally {
+      await broker.close();
+    }
+  });
+
+  it("keeps a token out of the error when mqtt.js rejects the URL outright", async () => {
+    // mqtt.js throws synchronously here, quoting the URL with its token.
+    const c = new Z2MClient(
+      config({ mqttUrl: "ws://[::1]:1883/mqtt?token=example-secret", username: "u", password: "hunter2secret" }),
+      createLogger("silent"),
+    );
+    await assert.rejects(
+      c.connect(),
+      (error: Error) => /failed: .*Invalid URL/.test(error.message) && !error.message.includes("example-secret"),
+    );
   });
 });

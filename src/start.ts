@@ -28,6 +28,8 @@ export interface Started {
   log: Logger;
   /** The one MQTT client every request shares; it connects on first use. */
   client: Z2MClient;
+  /** Aborted when shutdown begins, so background work can stop. */
+  shutdownSignal: AbortSignal;
   /** Set when serving over HTTP; resolves only once the port is listening. */
   http?: HttpHandle;
 }
@@ -65,7 +67,9 @@ export async function start({ serverName }: StartOptions = {}): Promise<Started>
   );
 
   let http: HttpHandle | undefined;
+  const stopping = new AbortController();
   const shutdown = async () => {
+    stopping.abort();
     await http?.close().catch(() => undefined);
     await client.disconnect().catch(() => undefined);
     process.exit(0);
@@ -76,7 +80,7 @@ export async function start({ serverName }: StartOptions = {}): Promise<Started>
   if (config.transport === "http") {
     http = await startHttp(config, () => createServer(ctx, tools, log, version, serverName), log);
     log.info(`ready on http://${config.httpHost}:${http.port}${config.httpPath}`);
-    return { config, log, client, http };
+    return { config, log, client, http, shutdownSignal: stopping.signal };
   }
 
   const server = createServer(ctx, tools, log, version, serverName);
@@ -86,7 +90,7 @@ export async function start({ serverName }: StartOptions = {}): Promise<Started>
 
   await server.connect(new StdioServerTransport());
   log.info("ready on stdio");
-  return { config, log, client };
+  return { config, log, client, shutdownSignal: stopping.signal };
 }
 
 /**

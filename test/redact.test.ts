@@ -64,6 +64,16 @@ describe("redactUrl", () => {
 });
 
 describe("scrubSecrets", () => {
+  it("removes the query of a broker URL mqtt.js quotes back, even rewritten", () => {
+    const out = scrubSecrets("Invalid URL: ws://::1:1883/mqtt?token=example-secret", { password: undefined });
+    assert.equal(out, "Invalid URL: ws://::1:1883/mqtt?***");
+  });
+
+  it("leaves the query of other URLs alone", () => {
+    const text = "OTA image at https://example.com/fw.ota?v=2";
+    assert.equal(scrubSecrets(text, { password: undefined }), text);
+  });
+
   it("removes userinfo from any URL in the text", () => {
     const out = scrubSecrets(`MQTT connection to mqtt://alice:${SECRET}@host:1 failed`, { password: SECRET });
     assert.ok(!out.includes(SECRET), out);

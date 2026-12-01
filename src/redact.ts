@@ -6,6 +6,9 @@ const BROKER_SCHEME = /^(mqtt|mqtts|tcp|tls|ssl|ws|wss):\/\//i;
 /** Any URL userinfo, whatever the scheme. */
 const USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
 
+/** The query or fragment of a broker URL, where ws brokers take tokens. */
+const BROKER_QUERY = /\b((?:mqtts?|tcp|tls|ssl|wss?):\/\/[^\s?#'"]*)[?#][^\s'"]*/gi;
+
 /**
  * Broker URLs may carry credentials as `mqtt://user:pass@host`, and ws/wss
  * brokers accept tokens in the query string. Anything echoed back to a model
@@ -30,11 +33,13 @@ export function redactUrl(url: string): string {
 }
 
 /**
- * Last line of defence for text that leaves the process: errors bubbling up
+ * Last line of defense for text that leaves the process: errors bubbling up
  * from mqtt.js quote whatever URL they were given.
  */
 export function scrubSecrets(text: string, config: Pick<Config, "password">): string {
-  let out = text.replace(USERINFO, "$1***@");
+  // mqtt.js may quote the URL rewritten, with an IPv6 host's brackets gone, so
+  // matching the configured URL verbatim is not enough.
+  let out = text.replace(USERINFO, "$1***@").replace(BROKER_QUERY, "$1?***");
   const password = config.password;
   // A short password would match innocuous substrings and mangle the message;
   // userinfo in a URL is already covered above.

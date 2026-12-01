@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
-import { createLogger, parseHttpPath, type LogLevel, type Logger } from "../config.js";
-import { redactUrl } from "../redact.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createLogger, parseHttpPath, type Config, type LogLevel, type Logger } from "../config.js";
+import { redactUrl, scrubSecrets } from "../redact.js";
 import { SERVER_TITLE } from "../server.js";
 import { start, type Started } from "../start.js";
 import { SupervisorError, type Supervisor } from "./supervisor.js";
@@ -281,6 +282,8 @@ export interface BrokerProbe {
 export interface BrokerCheckOptions {
   attempts: number;
   delayMs: number;
+  /** Stops the check, and the wait between tries, when shutdown begins. */
+  signal?: AbortSignal;
 }
 
 export const BROKER_CHECK: BrokerCheckOptions = { attempts: 3, delayMs: 5_000 };
@@ -290,8 +293,6 @@ export interface BrokerCheckResult {
   message: string;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 /**
  * Connects to the broker once at start, so a wrong address, login or base
  * topic shows in the log right away instead of on the first tool call. A
@@ -300,30 +301,37 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 export async function checkBroker(
   client: BrokerProbe,
-  brokerUrl: string,
-  baseTopic: string,
+  config: Pick<Config, "mqttUrl" | "baseTopic" | "password">,
   log: Logger,
-  { attempts, delayMs }: BrokerCheckOptions = BROKER_CHECK,
+  { attempts, delayMs, signal }: BrokerCheckOptions = BROKER_CHECK,
 ): Promise<BrokerCheckResult> {
+  const stopped = (): BrokerCheckResult => {
+    log.debug("broker check stopped by shutdown");
+    return { ok: false, message: "MQTT broker: check stopped by shutdown." };
+  };
   let reason = "";
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (signal?.aborted) return stopped();
     try {
       const { info, devices } = await client.snapshot();
       const count = devices.filter((device) => (device as { type?: unknown }).type !== "Coordinator").length;
       const version = typeof info?.version === "string" ? ` ${info.version}` : "";
       const message =
-        `MQTT broker: connected to ${redactUrl(brokerUrl)}; Zigbee2MQTT${version} answers under ` +
-        `'${baseTopic}' with ${count} device${count === 1 ? "" : "s"}.`;
+        `MQTT broker: connected to ${redactUrl(config.mqttUrl)}; Zigbee2MQTT${version} answers under ` +
+        `'${config.baseTopic}' with ${count} device${count === 1 ? "" : "s"}.`;
       log.info(message);
       return { ok: true, message };
     } catch (error) {
-      reason = (error as Error).message;
+      if (signal?.aborted) return stopped();
+      // The reason can quote the broker URL, with its login or token.
+      reason = scrubSecrets((error as Error).message, config);
       if (attempt < attempts) {
         log.debug(`broker check ${attempt}/${attempts} failed, retrying: ${reason}`);
-        await sleep(delayMs);
+        await sleep(delayMs, undefined, { signal }).catch(() => undefined);
       }
     }
   }
+  if (signal?.aborted) return stopped();
   const message =
     `MQTT broker: not working: ${reason.replace(/\.?\s*$/, ".")} Tools fail until this is fixed. ` +
     `Check mqtt_url, mqtt_username and mqtt_password (or the Mosquitto broker app) and base_topic.`;
@@ -423,7 +431,7 @@ export async function runApp({
     print(line);
   }
   const check = brokerCheck
-    ? checkBroker(started.client, started.config.mqttUrl, started.config.baseTopic, log, brokerCheck)
+    ? checkBroker(started.client, started.config, log, { ...brokerCheck, signal: started.shutdownSignal })
     : undefined;
   return { started, url, brokerCheck: check };
 }
