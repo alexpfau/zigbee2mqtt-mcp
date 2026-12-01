@@ -31,6 +31,14 @@ Requires Node.js 22 or newer and network access to the MQTT broker that Zigbee2M
 npx zigbee2mqtt-mcp
 ```
 
+### Home Assistant app
+
+On Home Assistant OS or Supervised, run it as an app instead:
+
+[![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Falexpfau%2Fzigbee2mqtt-mcp)
+
+It takes the broker from the Mosquitto broker app without configuration, and Home Assistant 2026.10 and newer discover it, so Assist's AI agents can use its tools. Other MCP clients on your network, or behind your own reverse proxy or tunnel, connect to the URL in its log. See the [app documentation](homeassistant-app/DOCS.md).
+
 ### VS Code / GitHub Copilot
 
 Add to your MCP configuration:
@@ -234,6 +242,15 @@ Z2M_MQTT_URL=mqtt://192.168.1.10:1883 node scripts/smoke.mjs z2m_list_devices '{
 # restores both, including on failure. Set Z2M_TEST_DEVICE to pick the device,
 # or ROUNDTRIP_GROUPS_ONLY=1 to skip the rename.
 Z2M_MQTT_URL=mqtt://192.168.1.10:1883 node scripts/roundtrip.mjs
+
+# Home Assistant app image against Mosquitto and a fake Supervisor that also
+# plays Home Assistant (needs Docker; CI runs all three modes).
+docker build -f homeassistant-app/Dockerfile -t zigbee2mqtt-mcp-ha-app:dev .
+scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:dev socket   # or tcp, nobroker
+
+# The app as a local app that Home Assistant builds itself, to try a branch on
+# a real Home Assistant. Copy the folder it writes into Home Assistant's /addons.
+node scripts/ha-app-bundle.mjs /tmp/ha-app
 ```
 
 Note that an MCP server may receive requests concurrently. When testing ordering,
