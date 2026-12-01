@@ -249,8 +249,11 @@ docker build -f homeassistant-app/Dockerfile -t zigbee2mqtt-mcp-ha-app:dev .
 scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:dev socket   # or tcp, nobroker
 
 # The app as a local app that Home Assistant builds itself, to try a branch on
-# a real Home Assistant. Copy the folder it writes into Home Assistant's /addons.
+# a real Home Assistant. Copy the folder into Home Assistant's /addons over SSH;
+# COPYFILE_DISABLE=1 keeps macOS from adding ._* files. Then Rebuild the app.
 node scripts/ha-app-bundle.mjs /tmp/ha-app
+COPYFILE_DISABLE=1 tar -C /tmp/ha-app -cf - zigbee2mqtt_mcp_local \
+  | ssh <user>@<home assistant> 'rm -rf /addons/zigbee2mqtt_mcp_local && tar -C /addons -xf -'
 ```
 
 Note that an MCP server may receive requests concurrently. When testing ordering,

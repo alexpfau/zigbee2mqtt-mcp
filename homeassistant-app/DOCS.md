@@ -19,7 +19,9 @@ Home Assistant or anywhere else that reaches the same broker.
 
 ## Requirements
 
-- Home Assistant OS or Supervised on a 64-bit machine (aarch64 or amd64).
+- Home Assistant OS or Supervised on a 64-bit machine (aarch64 or amd64),
+  with Home Assistant 2026.10 or newer. The app store does not offer to
+  install it on an older release.
 - Zigbee2MQTT 2.x connected to an MQTT broker.
 - The Mosquitto broker app for a setup without configuration, or the address
   and login of any other broker.
@@ -34,12 +36,20 @@ Home Assistant or anywhere else that reaches the same broker.
    choose **Repositories** and add `https://github.com/alexpfau/zigbee2mqtt-mcp`.
 2. Open **Zigbee2MQTT MCP** in the app store, select **Install**, then
    **Start**.
-3. Open the **Log** tab. It shows the server's URL, for example:
+3. Turn on **Watchdog** on the app's **Info** tab, so Home Assistant restarts
+   the app if it stops or stops answering.
+4. Open the **Log** tab. It shows the server's URL, then whether the MQTT
+   broker works, for example:
 
    ```text
-   App URL, for Home Assistant and other apps such as a tunnel: http://abcd1234-zigbee2mqtt-mcp:9584/private_zctpwlX7ZkIAr7oqdfLPxw
    From your network: http://<your Home Assistant address>:9584/private_zctpwlX7ZkIAr7oqdfLPxw
+   App URL, for Home Assistant and other apps such as a tunnel: http://abcd1234-zigbee2mqtt-mcp:9584/private_zctpwlX7ZkIAr7oqdfLPxw
+   ...
+   MQTT broker: connected to mqtt://core-mosquitto:1883; Zigbee2MQTT 2.6.3 answers under 'zigbee2mqtt' with 42 devices.
    ```
+
+   A line starting `MQTT broker: not working` instead says what failed: the
+   address, the login, or a `base_topic` no Zigbee2MQTT answers under.
 
 With the Mosquitto broker app installed, the app needs no configuration: it
 asks Home Assistant for the broker's address and gets a login of its own. If
@@ -52,10 +62,14 @@ You need Home Assistant 2026.10 or newer and a conversation agent backed by an
 AI model, such as OpenAI, Anthropic, Google Gemini or Ollama. The built-in
 Home Assistant agent does not use tools.
 
-1. Go to **Settings > Devices & services**. **Model Context Protocol** shows
-   Zigbee2MQTT MCP as discovered. Select **Add**, then **Submit**.
-2. Open the options of your AI conversation agent and, under **Control Home
-   Assistant**, select **Zigbee2MQTT MCP** as well as Assist.
+1. Go to **Settings > Devices & services**. Under **Discovered**, the
+   **Zigbee2MQTT MCP** card belongs to **Model Context Protocol Client**. Select
+   **Add**, then **Submit** to connect to the server provided by the app. This
+   creates an entry named **Zigbee2MQTT MCP**.
+2. In **Settings > Devices & services**, open your AI integration, for example
+   OpenAI or Ollama, and reconfigure its conversation agent. Under **AI
+   tools**, select **Zigbee2MQTT MCP**. Keep **Device control** selected too
+   if Assist should still control your devices.
 3. Ask, for example, "Is my Zigbee network healthy?" or "Which batteries need
    replacing?"
 
@@ -69,9 +83,9 @@ Good to know:
   30 seconds. Mapping the mesh (`z2m_network_map`) and checking for or
   installing firmware updates take longer: Zigbee2MQTT finishes the job, but
   Assist reports a timeout. Use a desktop MCP client for those.
-- **Not discovered?** If you updated Home Assistant after starting the app,
-  restart the app. You can also add the integration by hand: **Settings >
-  Devices & services > Add integration > Model Context Protocol**, with the
+- **Not discovered?** Restart the app, which announces it again. You can
+  also add the integration by hand: **Settings >
+  Devices & services > Add integration > Model Context Protocol Client**, with the
   app URL from the log. That works only while
   [`http_auth_token`](#http_auth_token) is empty, because Home Assistant has
   no way to send a token for a server added by hand.
@@ -165,7 +179,7 @@ Must match `mqtt.base_topic` in your Zigbee2MQTT configuration. The default is
   bridge. Removing devices and flashing firmware cannot be undone.
 
 Tools above the chosen mode are not offered at all. Restart the app and reload
-the Model Context Protocol entry after changing it.
+the Model Context Protocol Client entry after changing it.
 
 ### `log_level`
 
@@ -253,6 +267,12 @@ Zigbee2MQTT is not running, or `base_topic` does not match its
 
 This line in the log comes from the MCP library and is expected: the secret
 path does that job here.
+
+### The app restarts by itself
+
+With **Watchdog** on, Home Assistant restarts the app when its health check
+fails, which happens when the server stops answering. The log shows what
+happened before the restart.
 
 ### I lost the URL
 

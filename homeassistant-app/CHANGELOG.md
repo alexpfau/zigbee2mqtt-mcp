@@ -9,3 +9,6 @@
   with an optional access token.
 - Announces itself to Home Assistant's Model Context Protocol integration
   (Home Assistant 2026.10 and newer), so Assist can use its tools.
+- Checks the MQTT broker at start and logs whether it works, and why not.
+- Has a health check, so the Supervisor's watchdog can restart a server that
+  stops answering.
