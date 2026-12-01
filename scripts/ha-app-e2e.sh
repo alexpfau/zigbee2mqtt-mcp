@@ -4,9 +4,10 @@
 # retained Zigbee2MQTT bridge topics) as core-mosquitto, and a fake
 # Supervisor that also connects to the announced URL as Home Assistant would.
 #
-# Usage: scripts/ha-app-e2e.sh <image> <tcp|socket|nobroker>
+# Usage: scripts/ha-app-e2e.sh <image> <tcp|socket|badlogin|nobroker>
 #   tcp       Supervisor API over TCP with a token; http_auth_token set
 #   socket    Supervisor API over the app's Unix socket only; no token
+#   badlogin  the broker refuses the login: the app keeps serving and says why
 #   nobroker  no MQTT service and no mqtt_url: the app must stop with a reason
 set -euo pipefail
 
@@ -60,6 +61,16 @@ node -e '
 done
 
 # The fake Supervisor, and the app's options.
+# Waits until the app's log matches a pattern, or fails after a minute.
+wait_for_log() {
+  for _ in $(seq 1 60); do
+    if docker logs "${id}-app" 2>&1 | grep -qE "$1"; then return 0; fi
+    sleep 1
+  done
+  echo "FAIL the app never logged: $1" >&2
+  return 1
+}
+
 mqtt_service='{"host":"core-mosquitto","port":1883,"ssl":false,"protocol":"3.1.1","username":"addons","password":"pw","addon":"core_mosquitto"}'
 options='{"base_topic":"zigbee2mqtt","write_mode":"safe","log_level":"info","env_vars":["Z2M_STALE_HOURS=48"]}'
 supervisor_env=(-e "APP_HOSTNAME=z2m-app")
@@ -73,6 +84,10 @@ case "${mode}" in
   socket)
     supervisor_env+=(-e "SOCKET_PATH=/run/supervisor/supervisor.sock" -e "MQTT_SERVICE=${mqtt_service}")
     app_env+=(-e "SUPERVISOR_SOCKET=/run/supervisor/supervisor.sock")
+    ;;
+  badlogin)
+    supervisor_env+=(-e "SUPERVISOR_TOKEN=sup-token" -e "MQTT_SERVICE=${mqtt_service/\"password\":\"pw\"/\"password\":\"wrong\"}")
+    app_env+=(-e "SUPERVISOR_TOKEN=sup-token")
     ;;
   nobroker)
     supervisor_env+=(-e "SUPERVISOR_TOKEN=sup-token" -e "MQTT_SERVICE=400")
@@ -89,7 +104,8 @@ for _ in $(seq 1 30); do curl -fsS "${admin}" >/dev/null 2>&1 && break; sleep 1;
 
 printf '%s' "${options}" | docker run --rm -i -v "${id}-data:/data" "${node_image}" sh -c 'cat > /data/options.json'
 
-docker run -d --name "${id}-app" --network "${net}" --hostname z2m-app --network-alias z2m-app \
+# --init as the Supervisor runs apps by default.
+docker run -d --init --name "${id}-app" --network "${net}" --hostname z2m-app --network-alias z2m-app \
   -v "${id}-data:/data" -v "${id}-socket:/run/supervisor" "${app_env[@]}" "${image}" >/dev/null
 
 if [ "${mode}" = "nobroker" ]; then
@@ -104,6 +120,17 @@ if [ "${mode}" = "nobroker" ]; then
   exit 0
 fi
 
+if [ "${mode}" = "badlogin" ]; then
+  wait_for_log "MQTT broker: not working: .*(Not authorized|Bad username or password)"
+  echo "ok   the app says the broker refused its login"
+  if [ "$(docker inspect -f '{{.State.Running}}' "${id}-app")" != "true" ]; then
+    echo "FAIL the app stopped instead of serving on" >&2
+    exit 1
+  fi
+  echo "ok   the app keeps serving"
+  exit 0
+fi
+
 for _ in $(seq 1 60); do
   curl -fsS "${admin}" > "${work}/result.json"
   if node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1])).result.state; process.exit(s==="done"||s==="failed"?0:1)' "${work}/result.json"; then
@@ -115,6 +142,22 @@ for _ in $(seq 1 60); do
   fi
   sleep 1
 done
+
+wait_for_log "MQTT broker: connected to mqtt://core-mosquitto:1883; Zigbee2MQTT 2\.6\.3 answers under 'zigbee2mqtt' with 2 devices"
+echo "ok   the app logs that the broker works and Zigbee2MQTT answers"
+
+health=""
+for _ in $(seq 1 60); do
+  health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${id}-app")"
+  [ "${health}" = "healthy" ] && break
+  sleep 1
+done
+if [ "${health}" != "healthy" ]; then
+  echo "FAIL the container health check reports '${health}'" >&2
+  docker inspect -f '{{json .State.Health}}' "${id}-app" >&2
+  exit 1
+fi
+echo "ok   the container health check passes"
 
 echo "--- app log"
 docker logs "${id}-app" 2>&1 | tail -n 20

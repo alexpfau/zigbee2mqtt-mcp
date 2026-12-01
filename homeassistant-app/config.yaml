@@ -12,6 +12,9 @@ url: https://github.com/alexpfau/zigbee2mqtt-mcp/tree/main/homeassistant-app
 arch:
   - aarch64
   - amd64
+# Home Assistant 2026.10 added app discovery to its Model Context Protocol
+# integration; the Supervisor will not install the app on an older release.
+homeassistant: "2026.10.0"
 # One multi-arch image; the Supervisor pulls the variant for its platform.
 image: ghcr.io/alexpfau/zigbee2mqtt-mcp-ha-app
 # Takes the broker address and a login from Home Assistant's MQTT service,

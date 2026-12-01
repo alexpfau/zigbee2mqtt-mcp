@@ -154,6 +154,9 @@ jobs:
       - name: Supervisor over the app's socket only
         run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci socket
 
+      - name: Keeps serving and says why when the broker refuses the login
+        run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci badlogin
+
       - name: Stops and says why without a broker
         run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci nobroker
 

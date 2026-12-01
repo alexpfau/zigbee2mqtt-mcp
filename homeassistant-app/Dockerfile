@@ -37,6 +37,12 @@ LABEL \
   org.opencontainers.image.licenses="MIT" \
   org.opencontainers.image.version="${BUILD_VERSION}"
 
+# The Supervisor's watchdog restarts the app when this fails. Any HTTP answer,
+# here the 404 for "/", proves the server is responding; a hung process
+# accepts the connection but never answers. The secret path is not involved.
+HEALTHCHECK --start-period=30s --start-interval=5s --interval=30s --timeout=10s \
+  CMD wget -T 5 -O /dev/null http://127.0.0.1:9584/ 2>&1 | grep -q 'HTTP/1'
+
 # Runs as root like other apps: the Supervisor mounts /data owned by root,
 # and the secret path is kept there.
 CMD ["node", "dist/ha/main.js"]
