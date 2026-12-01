@@ -1,0 +1,88 @@
+import { createRequire } from "node:module";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { Z2MClient } from "./client.js";
+import { createLogger, loadConfig, type Config, type Logger } from "./config.js";
+import { startHttp, type HttpHandle } from "./http.js";
+import { redactUrl } from "./redact.js";
+import { createServer } from "./server.js";
+import { selectTools, type ToolContext } from "./tools.js";
+
+export const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
+
+export interface Started {
+  config: Config;
+  log: Logger;
+  /** Set when serving over HTTP; resolves only once the port is listening. */
+  http?: HttpHandle;
+}
+
+/**
+ * Starts the server from the environment, over stdio or HTTP, and installs the
+ * signal handlers that shut it down. Shared by the command line entry point
+ * and the Home Assistant app.
+ */
+export async function start(): Promise<Started> {
+  let config: Config;
+  let configError: string | undefined;
+  try {
+    config = loadConfig();
+  } catch (error) {
+    configError = (error as Error).message;
+    config = loadConfig({ requireMqttUrl: false });
+  }
+
+  const log = createLogger(config.logLevel);
+  if (configError) log.error(configError);
+  const client = new Z2MClient(config, log);
+  const ctx: ToolContext = { client, config, configError };
+
+  const tools = selectTools(config.writeMode);
+
+  log.info(
+    `write mode '${config.writeMode}' exposes ${tools.length} tools against ` +
+      `${redactUrl(config.mqttUrl)} (base topic '${config.baseTopic}')`,
+  );
+
+  let http: HttpHandle | undefined;
+  const shutdown = async () => {
+    await http?.close().catch(() => undefined);
+    await client.disconnect().catch(() => undefined);
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  if (config.transport === "http") {
+    http = await startHttp(config, () => createServer(ctx, tools, log, version), log);
+    log.info(`ready on http://${config.httpHost}:${http.port}${config.httpPath}`);
+    return { config, log, http };
+  }
+
+  const server = createServer(ctx, tools, log, version);
+  // The open MQTT socket keeps the event loop alive, so the process would
+  // otherwise outlive the client that spawned it.
+  server.onclose = shutdown;
+
+  await server.connect(new StdioServerTransport());
+  log.info("ready on stdio");
+  return { config, log };
+}
+
+/**
+ * A throw inside an event listener would otherwise kill the session with no
+ * diagnostic on stderr, which is indistinguishable from a clean exit.
+ */
+export function installCrashHandlers(): void {
+  process.on("unhandledRejection", (reason) => {
+    console.error(`[zigbee2mqtt-mcp] unhandled rejection: ${String(reason)}`);
+  });
+  process.on("uncaughtException", (error) => {
+    console.error(`[zigbee2mqtt-mcp] uncaught exception: ${error.message}`);
+    process.exit(1);
+  });
+}
+
+export function fatal(error: unknown): never {
+  console.error(`[zigbee2mqtt-mcp] fatal: ${(error as Error).message}`);
+  process.exit(1);
+}

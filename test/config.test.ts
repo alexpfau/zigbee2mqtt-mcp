@@ -66,7 +66,27 @@ describe("loadConfig", () => {
       assert.equal(config.httpPort, 3000);
       assert.equal(config.httpAuthToken, undefined);
       assert.equal(config.httpAllowedHosts, undefined);
+      assert.equal(config.httpPath, "/mcp");
     });
+  });
+
+  it("normalizes the HTTP path's leading and trailing slashes", () => {
+    for (const [raw, want] of [["private_ab", "/private_ab"], ["/a/b/", "/a/b"], [" //mcp ", "/mcp"]]) {
+      withEnv({ ...URL_ONLY, Z2M_HTTP_PATH: raw }, () => assert.equal(loadConfig().httpPath, want, raw));
+    }
+  });
+
+  it("rejects an HTTP path a client could not send verbatim, without echoing it", () => {
+    for (const raw of ["/", "/a//b", "/a b", "/a?b", "/a%2Fb", "/../x", "/a/./b", "/caf\u00e9"]) {
+      withEnv({ ...URL_ONLY, Z2M_HTTP_PATH: raw }, () => {
+        assert.throws(
+          () => loadConfig(),
+          (error: Error) =>
+            /Z2M_HTTP_PATH must be a URL path/.test(error.message) && (raw === "/" || !error.message.includes(raw)),
+          raw,
+        );
+      });
+    }
   });
 
   it("reads the HTTP transport settings", () => {

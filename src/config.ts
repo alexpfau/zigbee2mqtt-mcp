@@ -28,6 +28,8 @@ export interface Config {
   /** Address the HTTP transport binds to. */
   httpHost: string;
   httpPort: number;
+  /** The one URL path MCP is served at, `/mcp` unless configured. */
+  httpPath: string;
   /** When set, HTTP requests must present it as a Bearer token. */
   httpAuthToken?: string;
   /** Host header names the HTTP transport accepts; unset leaves the default. */
@@ -101,6 +103,28 @@ function token(name: string): string | undefined {
   return raw;
 }
 
+export const DEFAULT_HTTP_PATH = "/mcp";
+
+const PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+/**
+ * Reads a URL path such as `/mcp` or `/private_x1y2`. Only unreserved URL
+ * characters are allowed, so the path a client sends is byte for byte the one
+ * configured. The value is never echoed, because it can be a secret.
+ */
+export function parseHttpPath(name: string, raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (trimmed === "") return DEFAULT_HTTP_PATH;
+  const path = `/${trimmed.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+  const segments = path.slice(1).split("/");
+  if (path === "/" || segments.some((segment) => !PATH_SEGMENT.test(segment) || /^\.+$/.test(segment))) {
+    throw new Error(
+      `${name} must be a URL path made of letters, digits and . _ ~ - separated by single slashes, e.g. /mcp`,
+    );
+  }
+  return path;
+}
+
 export const MISSING_MQTT_URL =
   "Z2M_MQTT_URL is not set, e.g. mqtt://192.168.1.10:1883 " +
   "(mqtt://, mqtts://, ws:// and wss:// are supported). " +
@@ -137,6 +161,7 @@ export function loadConfig({ requireMqttUrl = true } = {}): Config {
     transport: oneOf("Z2M_TRANSPORT", ["stdio", "http"] as const, "stdio"),
     httpHost: process.env.Z2M_HTTP_HOST || "127.0.0.1",
     httpPort: port("Z2M_HTTP_PORT", 3000),
+    httpPath: parseHttpPath("Z2M_HTTP_PATH", process.env.Z2M_HTTP_PATH),
     httpAuthToken: token("Z2M_HTTP_AUTH_TOKEN"),
     httpAllowedHosts: list("Z2M_HTTP_ALLOWED_HOSTS"),
   };

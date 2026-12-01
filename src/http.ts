@@ -8,9 +8,9 @@ import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { NextFunction, Request, Response } from "express";
-import type { Config, Logger } from "./config.js";
+import { DEFAULT_HTTP_PATH, type Config, type Logger } from "./config.js";
 
-export const MCP_PATH = "/mcp";
+export const MCP_PATH = DEFAULT_HTTP_PATH;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 
@@ -54,9 +54,25 @@ function jsonRpcError(res: Response, status: number, code: number, message: stri
 }
 
 /**
- * Serves MCP over Streamable HTTP at /mcp. It is stateless: every request gets
- * its own server and transport from `createServer`, so there are no sessions
- * to expire and any number of clients can share the one process.
+ * Matches a request path against the configured one exactly, case included,
+ * allowing one trailing slash. Express routing ignores case and, under
+ * `app.use`, matches longer paths too, which would widen a path that may be
+ * the only credential. Comparing digests keeps the time taken independent of
+ * how much of a guess was right.
+ */
+export function pathMatcher(expected: string): (path: string) => boolean {
+  const want = digest(expected);
+  return (path) => {
+    const trimmed = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+    return timingSafeEqual(digest(trimmed), want);
+  };
+}
+
+/**
+ * Serves MCP over Streamable HTTP at the configured path, `/mcp` by default.
+ * It is stateless: every request gets its own server and transport from
+ * `createServer`, so there are no sessions to expire and any number of
+ * clients can share the one process.
  */
 export async function startHttp(
   config: Config,
@@ -67,16 +83,23 @@ export async function startHttp(
   // binds, which is where DNS rebinding applies.
   const app = createMcpExpressApp({ host: config.httpHost, allowedHosts: config.httpAllowedHosts });
 
+  const isMcpPath = pathMatcher(config.httpPath);
+  // Ahead of authentication, so no other path reveals whether a token is set.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isMcpPath(req.path)) return next();
+    jsonRpcError(res, 404, -32000, "Not found");
+  });
+
   if (config.httpAuthToken) {
-    app.use(MCP_PATH, requireBearerAuth({ verifier: staticTokenVerifier(config.httpAuthToken) }));
-  } else if (!isLoopback(config.httpHost)) {
+    app.use(requireBearerAuth({ verifier: staticTokenVerifier(config.httpAuthToken) }));
+  } else if (!isLoopback(config.httpHost) && config.httpPath === DEFAULT_HTTP_PATH) {
     log.warn(
       `listening on ${config.httpHost} without Z2M_HTTP_AUTH_TOKEN: anyone who can reach ` +
         `the port can use every tool in write mode '${config.writeMode}'`,
     );
   }
 
-  app.post(MCP_PATH, async (req: Request, res: Response) => {
+  app.post(/.*/, async (req: Request, res: Response) => {
     const server = createServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
@@ -94,7 +117,7 @@ export async function startHttp(
 
   // Stateless servers have no stream to open with GET and no session to end
   // with DELETE.
-  app.all(MCP_PATH, (_req: Request, res: Response) => {
+  app.use((_req: Request, res: Response) => {
     res.set("Allow", "POST");
     jsonRpcError(res, 405, -32000, "Method not allowed");
   });

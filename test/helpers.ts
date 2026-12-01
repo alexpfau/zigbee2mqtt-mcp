@@ -17,6 +17,7 @@ export function config(overrides: Partial<Config> = {}): Config {
     transport: "stdio",
     httpHost: "127.0.0.1",
     httpPort: 0,
+    httpPath: "/mcp",
     ...overrides,
   };
 }

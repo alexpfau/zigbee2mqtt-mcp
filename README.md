@@ -92,12 +92,13 @@ Add to your MCP configuration:
 | `Z2M_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `Z2M_HTTP_HOST` | `127.0.0.1` | Address the HTTP transport binds to |
 | `Z2M_HTTP_PORT` | `3000` | Port the HTTP transport listens on |
+| `Z2M_HTTP_PATH` | `/mcp` | The one URL path the HTTP transport serves MCP at |
 | `Z2M_HTTP_AUTH_TOKEN` | – | When set, HTTP requests must send `Authorization: Bearer <token>` |
 | `Z2M_HTTP_ALLOWED_HOSTS` | – | Comma-separated `Host` names the HTTP transport accepts |
 
 ## HTTP transport
 
-Set `Z2M_TRANSPORT=http` to serve MCP over Streamable HTTP at `/mcp` instead of stdio, for clients that connect to a URL rather than start a process:
+Set `Z2M_TRANSPORT=http` to serve MCP over Streamable HTTP at `/mcp` (or `Z2M_HTTP_PATH`) instead of stdio, for clients that connect to a URL rather than start a process:
 
 ```bash
 Z2M_TRANSPORT=http \
@@ -121,6 +122,7 @@ npx zigbee2mqtt-mcp
 - **Stateless.** Every request stands alone, so there are no sessions to expire and any number of clients can use the one process. They share a single MQTT connection, which stays open between requests.
 - **Local by default.** It binds to `127.0.0.1` and refuses requests whose `Host` header is not a loopback name, which stops DNS rebinding from a web page. To reach it from other machines or containers, set `Z2M_HTTP_HOST=0.0.0.0` and a token.
 - **Bearer token.** With `Z2M_HTTP_AUTH_TOKEN` set, a request without that token gets `401`. Without it, anyone who can reach the port can use every tool in the active write mode; the server warns at startup when that port is not loopback-only.
+- **Secret path.** `Z2M_HTTP_PATH` moves the endpoint, for example to `/private_$(openssl rand -hex 16)`. Every other path gets `404` before any token check, and the match is exact, case included. For clients that can only take a URL, an unguessable path is the credential, so the startup warning about a missing token is not shown once a custom path is set. Pick one nobody can guess, or set a token as well.
 - **Host names.** `Z2M_HTTP_ALLOWED_HOSTS` replaces the accepted `Host` names, for example `z2m.internal,localhost` behind a reverse proxy or a container hostname.
 - **No TLS.** The token travels in clear text, so put a reverse proxy or tunnel that terminates HTTPS in front of anything beyond loopback.
 

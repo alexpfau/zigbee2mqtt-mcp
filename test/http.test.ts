@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { afterEach, describe, it } from "node:test";
 import { createLogger, type Config } from "../src/config.js";
-import { isLoopback, startHttp, type HttpHandle } from "../src/http.js";
+import { isLoopback, pathMatcher, startHttp, type HttpHandle } from "../src/http.js";
 import { createServer } from "../src/server.js";
 import { selectTools, type ToolContext } from "../src/tools.js";
 import { config } from "./helpers.js";
@@ -115,6 +115,50 @@ describe("HTTP transport", () => {
     assert.equal(await statusForHost(url, "z2m.internal"), 200);
     assert.equal(await statusForHost(url, "localhost"), 403);
   });
+
+  it("answers any other path with a JSON-RPC 404", async () => {
+    const url = await start();
+    for (const path of ["/", "/MCP", "/mcp/extra", "/mcpx", "/mcp//"]) {
+      const response = await post(new URL(path, url).href, LIST);
+      assert.equal(response.status, 404, path);
+      assert.equal(((await response.json()) as { error: { code: number } }).error.code, -32000);
+    }
+    assert.equal((await post(`${url}/`, LIST)).status, 200);
+  });
+});
+
+describe("HTTP path", () => {
+  const SECRET = "/private_Zx9-k_3Qw7Lm0Pn2Rt4Vy6";
+
+  it("serves only the configured path, case included", async () => {
+    const url = await start({ httpPath: SECRET });
+    const at = (path: string) => post(new URL(path, url).href, LIST);
+    assert.equal((await at(SECRET)).status, 200);
+    assert.equal((await at(`${SECRET}/`)).status, 200);
+    for (const path of ["/mcp", SECRET.toUpperCase(), SECRET.slice(0, -1), `${SECRET}x`, `${SECRET}/mcp`, "/private_"]) {
+      assert.equal((await at(path)).status, 404, path);
+    }
+  });
+
+  it("refuses other methods on the configured path", async () => {
+    const url = await start({ httpPath: SECRET });
+    const response = await fetch(new URL(SECRET, url), { method: "GET" });
+    assert.equal(response.status, 405);
+  });
+
+  it("answers a wrong path with 404 before asking for a token", async () => {
+    const url = await start({ httpPath: SECRET, httpAuthToken: TOKEN });
+    assert.equal((await post(new URL("/mcp", url).href, LIST)).status, 404);
+    assert.equal((await post(new URL(SECRET, url).href, LIST)).status, 401);
+    const response = await post(new URL(SECRET, url).href, LIST, { Authorization: `Bearer ${TOKEN}` });
+    assert.equal(response.status, 200);
+  });
+
+  it("matches exactly, allowing one trailing slash", () => {
+    const matches = pathMatcher("/a/b");
+    assert.ok(matches("/a/b") && matches("/a/b/"));
+    assert.ok(!matches("/a/b//") && !matches("/A/b") && !matches("/a") && !matches("/a/b/c") && !matches("/"));
+  });
 });
 
 describe("HTTP bearer authentication", () => {
@@ -171,6 +215,12 @@ describe("HTTP exposure warning", () => {
     await start({}, warnings);
     await handle!.close();
     await start({ httpHost: "0.0.0.0", httpAuthToken: TOKEN }, warnings);
+    assert.deepEqual(warnings, []);
+  });
+
+  it("stays quiet when a custom path stands in for the token", async () => {
+    const warnings: string[] = [];
+    await start({ httpHost: "0.0.0.0", httpPath: "/private_Zx9-k_3Qw7Lm0Pn2Rt4Vy6" }, warnings);
     assert.deepEqual(warnings, []);
   });
 
