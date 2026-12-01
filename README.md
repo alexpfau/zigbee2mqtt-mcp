@@ -256,10 +256,13 @@ A surviving mutant marks behavior nothing actually tests, and exits non-zero.
 Add a mutant alongside any fix worth keeping fixed.
 
 Releases are tag-driven: `npm version <patch|minor|major>` then
-`git push --follow-tags`. CI publishes to npm with provenance, rewrites
-`server.json`'s version from the tag and publishes to the MCP Registry, then
-creates the GitHub release. The `version` committed in `server.json` is therefore
-not authoritative — the tag is.
+`git push --follow-tags`. The `version` script copies the new version into
+`server.json` and `homeassistant-app/config.yaml`, so all three land in the
+version commit, and CI fails if they ever differ. On the tag, CI publishes to
+npm with provenance and to the MCP Registry, pushes the Home Assistant app
+image to `ghcr.io/alexpfau/zigbee2mqtt-mcp-ha-app`, then creates the GitHub
+release. A Home Assistant app installs the image named by the `version` in
+`config.yaml` on the default branch, so push the tag no later than the commit.
 
 ## Safety
 
