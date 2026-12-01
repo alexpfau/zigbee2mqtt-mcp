@@ -14,7 +14,8 @@ export function createServer(ctx: ToolContext, tools: ToolDef[], log: Logger, ve
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
   const server = new Server(
-    { name: "zigbee2mqtt-mcp", version },
+    // Clients that show a display name, Home Assistant among them, use the title.
+    { name: "zigbee2mqtt-mcp", title: "Zigbee2MQTT MCP", version },
     { capabilities: { tools: {} } },
   );
 

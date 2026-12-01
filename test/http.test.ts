@@ -79,7 +79,9 @@ describe("HTTP transport", () => {
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } },
     });
     assert.equal(response.status, 200);
-    assert.equal((await reply(response)).result.serverInfo.name, "zigbee2mqtt-mcp");
+    const { serverInfo } = (await reply(response)).result;
+    assert.equal(serverInfo.name, "zigbee2mqtt-mcp");
+    assert.equal(serverInfo.title, "Zigbee2MQTT MCP");
   });
 
   it("serves every request independently", async () => {
