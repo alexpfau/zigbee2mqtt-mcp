@@ -30,6 +30,7 @@
   "main": "dist/index.js",
   "files": [
     "dist/**/*.js",
+    "!dist/ha/**",
     "README.md",
     "LICENSE"
   ],

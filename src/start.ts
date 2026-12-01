@@ -7,7 +7,21 @@ import { redactUrl } from "./redact.js";
 import { createServer } from "./server.js";
 import { selectTools, type ToolContext } from "./tools.js";
 
-export const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
+/** The package version; compiled tests sit one folder deeper than dist/. */
+function packageVersion(): string {
+  const require = createRequire(import.meta.url);
+  for (const candidate of ["../package.json", "../../package.json"]) {
+    try {
+      const pkg = require(candidate) as { name?: string; version?: string };
+      if (pkg.name === "zigbee2mqtt-mcp" && pkg.version) return pkg.version;
+    } catch {
+      // Try the next location.
+    }
+  }
+  throw new Error("cannot find zigbee2mqtt-mcp's package.json");
+}
+
+export const version = packageVersion();
 
 export interface Started {
   config: Config;
