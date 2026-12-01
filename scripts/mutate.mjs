@@ -396,8 +396,8 @@ const MUTANTS = [
   {
     name: "ha app reports the npm name to Home Assistant",
     file: "src/ha/app.ts",
-    from: "const started = await start({ serverName: APP_SERVER_NAME });",
-    to: "const started = await start();",
+    from: "const started = await start({ serverName: APP_SERVER_NAME, anyHost: true });",
+    to: "const started = await start({ anyHost: true });",
   },
   {
     name: "ha app banner lists the app URL first",
@@ -410,6 +410,102 @@ const MUTANTS = [
     file: "src/ha/supervisor.ts",
     from: 'headers.Host = "supervisor";',
     to: 'headers.Host = "supervisor";\n        if (target.token) headers.Authorization = `Bearer ${target.token}`;',
+  },
+  {
+    name: "a refused MQTT 5 login (0x87) counted as a transient failure",
+    file: "src/client.ts",
+    from: "const AUTH_REFUSED = new Set([4, 5, 0x86, 0x87]);",
+    to: "const AUTH_REFUSED = new Set([4, 5, 0x86]);",
+  },
+  {
+    name: "a refused login during setup reported as a plain error",
+    file: "src/client.ts",
+    from: "fail(refused ? new BrokerAuthError(message) : new Error(message));",
+    to: "fail(new Error(message));",
+  },
+  {
+    name: "a refused login on a working connection left to retry",
+    file: "src/client.ts",
+    from: "        if (settled && refused) {",
+    to: "        if (settled && refused && false) {",
+  },
+  {
+    name: "the refused client kept instead of dropped",
+    file: "src/client.ts",
+    from: "    if (this.client !== client) return;\n    this.client = null;",
+    to: "    if (this.client !== client) return;",
+  },
+  {
+    name: "a call waiting on the reconnect not told about the refusal",
+    file: "src/client.ts",
+    from: "        if (this.refusal) throw this.refusal;",
+    to: "",
+  },
+  {
+    name: "a call waiting on the reconnect polls a new dial instead of sharing it",
+    file: "src/client.ts",
+    from: "      if (this.connectPromise) return this.connectPromise;\n      if (this.client?.connected) return;",
+    to: "      if (this.client?.connected) return;",
+  },
+  {
+    name: "a refused connection keeps its bridge topics for the next one",
+    file: "src/client.ts",
+    from: '    this.bridge.delete("devices");\n    this.bridge.delete("info");\n',
+    to: "",
+  },
+  {
+    name: "a call waiting between polls told an older refusal instead of the latest failure",
+    file: "src/client.ts",
+    from: "        this.refusal = error instanceof BrokerAuthError ? error : null;",
+    to: "",
+  },
+  {
+    name: "the broker check retries a refused login",
+    file: "src/ha/app.ts",
+    from: "      if (refused) break;",
+    to: "",
+  },
+  {
+    name: "the broker check gives the generic advice for a refused login",
+    file: "src/ha/app.ts",
+    from: "  const fix = refused",
+    to: "  const fix = false",
+  },
+  {
+    name: "the app keeps the SDK's Host handling",
+    file: "src/ha/app.ts",
+    from: "anyHost: true });",
+    to: "});",
+  },
+  {
+    name: "start drops the anyHost option",
+    file: "src/start.ts",
+    from: "log, { anyHost });",
+    to: "log);",
+  },
+  {
+    name: "anyHost overrides an explicit Host list",
+    file: "src/http.ts",
+    from: "anyHost && !config.httpAllowedHosts && !isLoopback(config.httpHost)",
+    to: "anyHost && !isLoopback(config.httpHost)",
+  },
+  {
+    name: "anyHost drops the loopback Host check",
+    file: "src/http.ts",
+    from: "anyHost && !config.httpAllowedHosts && !isLoopback(config.httpHost)",
+    to: "anyHost && !config.httpAllowedHosts",
+  },
+  {
+    name: "anyHost skips JSON body parsing",
+    file: "src/http.ts",
+    from: "express().use(express.json())",
+    to: "express()",
+  },
+  {
+    name: "affected_devices counts findings, not devices",
+    file: "src/devices.ts",
+    from: "affected_devices: new Set(Object.values(nonEmpty).flatMap((list) => list.map((issue) => issue.ieee_address))).size,",
+    to: "affected_devices: Object.values(nonEmpty).flatMap((list) => list.map((issue) => issue.ieee_address)).length,",
   },
 ];
 

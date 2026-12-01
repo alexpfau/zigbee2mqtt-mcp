@@ -50,6 +50,27 @@ export class NoBridgeDataError extends Error {
   readonly name = "NoBridgeDataError";
 }
 
+/**
+ * The broker refused the login. Trying again with the same credentials cannot
+ * succeed and only adds failed logins on the broker, so nothing retries it on
+ * its own: the next tool call makes one new attempt.
+ */
+export class BrokerAuthError extends Error {
+  readonly name = "BrokerAuthError";
+}
+
+/**
+ * CONNACK codes that refuse the login: 4 and 5 in MQTT 3.1.1 (bad username or
+ * password, not authorized), 0x86 and 0x87 in MQTT 5.
+ */
+const AUTH_REFUSED = new Set([4, 5, 0x86, 0x87]);
+
+/** True for mqtt.js's error when the broker refused the login. */
+export function isAuthRefusal(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "number" && AUTH_REFUSED.has(code);
+}
+
 export interface ConnectionStatus {
   connected: boolean;
   broker_url: string;
@@ -111,6 +132,8 @@ export class Z2MClient {
   private closed = false;
   /** Fails the connection being set up, if any. */
   private abortConnect: ((error: Error) => void) | null = null;
+  /** The login refusal that ended the latest connection, for callers waiting on it. */
+  private refusal: BrokerAuthError | null = null;
 
   private readonly bridge = new Map<string, unknown>();
   private readonly deviceState = new Map<string, Record<string, unknown>>();
@@ -193,6 +216,7 @@ export class Z2MClient {
         this.abortConnect = null;
         client.end(true);
         if (this.client === client) this.client = null;
+        this.refusal = error instanceof BrokerAuthError ? error : null;
         reject(error);
       };
       this.abortConnect = fail;
@@ -203,8 +227,15 @@ export class Z2MClient {
       );
 
       client.on("error", (error) => {
-        this.log.error("mqtt error:", scrubSecrets(error.message, config));
-        fail(new Error(`MQTT connection to ${this.safeUrl} failed: ${scrubSecrets(error.message, config)}`));
+        const reason = scrubSecrets(error.message, config);
+        const refused = isAuthRefusal(error);
+        if (settled && refused) {
+          this.giveUp(client, reason);
+          return;
+        }
+        this.log.error("mqtt error:", reason);
+        const message = `MQTT connection to ${this.safeUrl} failed: ${reason}`;
+        fail(refused ? new BrokerAuthError(message) : new Error(message));
       });
 
       client.on("message", (topic, payload) => this.handleMessage(topic, payload));
@@ -228,6 +259,7 @@ export class Z2MClient {
               settled = true;
               clearTimeout(timer);
               this.abortConnect = null;
+              this.refusal = null;
               resolve();
             })
             .catch(fail);
@@ -236,12 +268,35 @@ export class Z2MClient {
     });
   }
 
+  /**
+   * A working connection dropped and mqtt.js's reconnect was refused the
+   * login. The client is dropped rather than left to retry, so the broker sees
+   * one failed login, and the next tool call dials once with a fresh client.
+   * That also recovers once the login is fixed on the broker side. The cached
+   * bridge topics are dropped so that the new connection waits for fresh ones.
+   */
+  private giveUp(client: MqttClient, reason: string): void {
+    if (this.client !== client) return;
+    this.client = null;
+    this.bridge.delete("devices");
+    this.bridge.delete("info");
+    this.refusal = new BrokerAuthError(`MQTT connection to ${this.safeUrl} failed: ${reason}`);
+    this.log.error(`mqtt error: ${reason}. Not logging in again until the next tool call.`);
+    client.end(true);
+  }
+
   /** Lets mqtt.js finish its own reconnect instead of opening a rival client. */
   private async awaitReconnect(): Promise<void> {
     const deadline = Date.now() + this.config.connectTimeoutMs;
     while (Date.now() < deadline) {
+      // After a refusal another caller may already be dialing again: share
+      // that attempt, bridge topics included, rather than poll its client.
+      if (this.connectPromise) return this.connectPromise;
       if (this.client?.connected) return;
-      if (!this.client) break;
+      if (!this.client) {
+        if (this.refusal) throw this.refusal;
+        break;
+      }
       await sleep(100);
     }
     if (!this.client?.connected) {

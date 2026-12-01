@@ -288,7 +288,9 @@ export function buildHealthReport(
       devices: devices.length,
       routers: devices.filter((d) => d.type === "Router").length,
       end_devices: devices.filter((d) => d.type === "EndDevice").length,
+      // One per finding, so a device on three lists counts three times.
       issue_count: Object.values(nonEmpty).reduce((sum, list) => sum + list.length, 0),
+      affected_devices: new Set(Object.values(nonEmpty).flatMap((list) => list.map((issue) => issue.ieee_address))).size,
     },
     capabilities,
     issues: nonEmpty,

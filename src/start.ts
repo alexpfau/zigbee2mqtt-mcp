@@ -37,6 +37,8 @@ export interface Started {
 export interface StartOptions {
   /** The MCP server name; the command line keeps the default. */
   serverName?: string;
+  /** Accept any Host header over HTTP; see `HttpOptions.anyHost`. */
+  anyHost?: boolean;
 }
 
 /**
@@ -44,7 +46,7 @@ export interface StartOptions {
  * signal handlers that shut it down. Shared by the command line entry point
  * and the Home Assistant app.
  */
-export async function start({ serverName }: StartOptions = {}): Promise<Started> {
+export async function start({ serverName, anyHost }: StartOptions = {}): Promise<Started> {
   let config: Config;
   let configError: string | undefined;
   try {
@@ -78,7 +80,7 @@ export async function start({ serverName }: StartOptions = {}): Promise<Started>
   process.on("SIGTERM", shutdown);
 
   if (config.transport === "http") {
-    http = await startHttp(config, () => createServer(ctx, tools, log, version, serverName), log);
+    http = await startHttp(config, () => createServer(ctx, tools, log, version, serverName), log, { anyHost });
     log.info(`ready on http://${config.httpHost}:${http.port}${config.httpPath}`);
     return { config, log, client, http, shutdownSignal: stopping.signal };
   }

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { describe, it } from "node:test";
 import type { MqttClient } from "mqtt";
-import { Z2MClient, waiterKey, type BridgeResponse } from "../src/client.js";
+import { BrokerAuthError, Z2MClient, isAuthRefusal, waiterKey, type BridgeResponse } from "../src/client.js";
 import { createLogger, type Config } from "../src/config.js";
 import { config } from "./helpers.js";
 
@@ -293,8 +293,11 @@ class FakeMqtt extends EventEmitter {
     return this;
   }
 
+  ended = false;
+
   end(_force?: boolean, _options?: unknown, callback?: () => void) {
     this.connected = false;
+    this.ended = true;
     callback?.();
     return this;
   }
@@ -309,6 +312,193 @@ class FakeMqtt extends EventEmitter {
     this.emit("message", topic, Buffer.from(JSON.stringify(payload)));
   }
 }
+
+/** mqtt.js's error for a CONNACK refusal: the message plus the return or reason code. */
+const refusal = (code: number, text = "Not authorized") => Object.assign(new Error(`Connection refused: ${text}`), { code });
+
+/** A client on fake connections, one per dial, that records the errors it logs. */
+function fakeClient() {
+  const fakes: FakeMqtt[] = [];
+  const errors: string[] = [];
+  const log = { ...createLogger("silent"), error: (...args: unknown[]) => void errors.push(args.join(" ")) };
+  const c = new Z2MClient(config({ connectTimeoutMs: 5_000 }), log, {
+    dial: () => {
+      const fake = new FakeMqtt();
+      fakes.push(fake);
+      return fake as unknown as MqttClient;
+    },
+  });
+  /** Lets the latest dial through: accepted, subscribed, bridge topics in. */
+  const complete = async () => {
+    await pause(0);
+    const fake = fakes.at(-1)!;
+    fake.accept();
+    fake.completeSubscribe!();
+    fake.deliver("zigbee2mqtt/bridge/info", { version: "2.6.3" });
+    fake.deliver("zigbee2mqtt/bridge/devices", [{ ieee_address: "0x1", type: "Router", friendly_name: "plug" }]);
+  };
+  return { c, fakes, errors, complete };
+}
+
+describe("Z2MClient refused login", () => {
+  it("treats CONNACK 4 and 5 and MQTT 5 reason codes 0x86 and 0x87 as a refused login, and nothing else", () => {
+    for (const code of [4, 5, 0x86, 0x87]) assert.ok(isAuthRefusal(refusal(code)), String(code));
+    for (const code of [0, 1, 2, 3, 0x80, 0x88, 0x8a]) assert.ok(!isAuthRefusal(refusal(code)), String(code));
+    assert.ok(!isAuthRefusal(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })));
+    assert.ok(!isAuthRefusal(undefined));
+  });
+
+  it("fails the connection being set up with a BrokerAuthError, after one login", async () => {
+    for (const code of [4, 5, 0x86, 0x87]) {
+      const { c, fakes } = fakeClient();
+      const pending = c.snapshot();
+      await pause(0);
+      fakes[0]!.emit("error", refusal(code));
+      await assert.rejects(pending, (error) => error instanceof BrokerAuthError && /Not authorized/.test(error.message));
+      assert.equal(fakes.length, 1);
+      assert.ok(fakes[0]!.ended);
+    }
+  });
+
+  it("keeps other connection failures plain errors", async () => {
+    for (const error of [refusal(3, "Server unavailable"), Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })]) {
+      const { c, fakes } = fakeClient();
+      const pending = c.snapshot();
+      await pause(0);
+      fakes[0]!.emit("error", error);
+      await assert.rejects(pending, (thrown) => thrown instanceof Error && !(thrown instanceof BrokerAuthError));
+    }
+  });
+
+  it("gives up a working connection whose login is refused, logs it once, and dials once on the next calls", { timeout: 5_000 }, async () => {
+    const { c, fakes, errors, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    fakes[0]!.emit("close");
+    fakes[0]!.emit("error", refusal(5));
+    assert.ok(fakes[0]!.ended, "the refused client was left to retry");
+    assert.equal(errors.length, 1);
+    assert.match(errors[0]!, /Not authorized\. Not logging in again until the next tool call\./);
+    // mqtt.js can report the same refusal again before the end lands.
+    fakes[0]!.emit("error", refusal(5));
+    assert.equal(errors.length, 1);
+
+    const again = Promise.all([c.snapshot(), c.snapshot()]);
+    await complete();
+    const [a, b] = await again;
+    assert.equal(fakes.length, 2, "concurrent calls dialed more than once");
+    assert.equal(a.devices.length, 1);
+    assert.equal(b.devices.length, 1);
+    await c.disconnect();
+  });
+
+  it("fails a call waiting on the reconnect with the refusal, not a timeout", { timeout: 2_000 }, async () => {
+    const { c, fakes, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    const waiting = c.snapshot();
+    await pause(20);
+    fakes[0]!.emit("error", refusal(0x87));
+    await assert.rejects(waiting, BrokerAuthError);
+    assert.equal(fakes.length, 1);
+    await c.disconnect();
+  });
+
+  it("makes a call waiting on the reconnect share a new dial after the refusal, with fresh bridge topics", { timeout: 5_000 }, async () => {
+    const { c, fakes, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    let waitingDone = false;
+    const waiting = c.snapshot().then((snap) => ((waitingDone = true), snap));
+    await pause(20);
+    // The refusal and the next caller's dial both land between two polls.
+    fakes[0]!.emit("error", refusal(5));
+    let nextDone = false;
+    const next = c.snapshot().then((snap) => ((nextDone = true), snap));
+    await pause(0);
+    assert.equal(fakes.length, 2);
+    fakes[1]!.accept();
+    fakes[1]!.completeSubscribe!();
+    await pause(150);
+    assert.equal(nextDone, false, "the new connection settled on the old bridge topics");
+    assert.equal(waitingDone, false, "the waiting call returned before the new connection had its bridge topics");
+
+    fakes[1]!.deliver("zigbee2mqtt/bridge/info", { version: "2.6.3" });
+    fakes[1]!.deliver("zigbee2mqtt/bridge/devices", [
+      { ieee_address: "0x1", type: "Router", friendly_name: "plug" },
+      { ieee_address: "0x2", type: "EndDevice", friendly_name: "sensor" },
+    ]);
+    const [a, b] = await Promise.all([waiting, next]);
+    assert.equal(a.devices.length, 2);
+    assert.equal(b.devices.length, 2);
+    assert.equal(fakes.length, 2);
+    await c.disconnect();
+  });
+
+  it("fails a call waiting on the reconnect with the refusal of the next dial", { timeout: 2_000 }, async () => {
+    const { c, fakes, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    const waiting = c.snapshot();
+    await pause(20);
+    fakes[0]!.emit("error", refusal(5));
+    const next = c.snapshot();
+    await pause(0);
+    fakes[1]!.emit("error", refusal(4));
+    await assert.rejects(next, BrokerAuthError);
+    await assert.rejects(waiting, BrokerAuthError);
+    assert.equal(fakes.length, 2);
+    await c.disconnect();
+  });
+
+  it("tells a call waiting on the reconnect how the next dial failed, not the older refusal", { timeout: 2_000 }, async () => {
+    const { c, fakes, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    const waiting = c.snapshot();
+    await pause(20);
+    fakes[0]!.emit("error", refusal(5));
+    const next = c.snapshot();
+    await pause(0);
+    // Fails before the waiting call polls again, so it finds no dial to share.
+    fakes[1]!.emit("error", Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+    await assert.rejects(next, (error) => !(error instanceof BrokerAuthError));
+    await assert.rejects(waiting, (error) => !(error instanceof BrokerAuthError));
+    await c.disconnect();
+  });
+
+  it("leaves mqtt.js to reconnect after any other error on a working connection", { timeout: 5_000 }, async () => {
+    const { c, fakes, complete } = fakeClient();
+    const first = c.snapshot();
+    await complete();
+    await first;
+
+    fakes[0]!.connected = false;
+    fakes[0]!.emit("error", Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    assert.ok(!fakes[0]!.ended);
+    const waiting = c.snapshot();
+    await pause(20);
+    fakes[0]!.connected = true;
+    assert.equal((await waiting).devices.length, 1);
+    assert.equal(fakes.length, 1);
+    await c.disconnect();
+  });
+});
 
 describe("Z2MClient.connect", () => {
   it("makes a caller that arrives mid-connect wait for the retained bridge topics", async () => {

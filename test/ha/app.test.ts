@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { BrokerAuthError } from "../../src/client.js";
 import { createLogger, type Logger } from "../../src/config.js";
 import {
   APP_PORT,
@@ -290,6 +291,24 @@ describe("broker check", () => {
     assert.match(result.message, /^MQTT broker: not working: .*Not authorized\. Tools fail until this is fixed\. Check mqtt_url/);
   });
 
+  it("does not try a refused login again, and says how to recover", async () => {
+    let calls = 0;
+    const probe = {
+      snapshot: async () => {
+        calls++;
+        throw new BrokerAuthError("MQTT connection to mqtt://b:1883 failed: Connection refused: Not authorized");
+      },
+    };
+    const log = recorder();
+    const result = await checkBroker(probe, BROKER_CONFIG, log, { attempts: 3, delayMs: 0 });
+    assert.equal(result.ok, false);
+    assert.equal(calls, 1);
+    assert.deepEqual(log.errors, [result.message]);
+    assert.match(result.message, /^MQTT broker: not working: .*Not authorized\. Tools fail until this is fixed\./);
+    assert.match(result.message, /mqtt_username and mqtt_password .* then restart this app/);
+    assert.match(result.message, /fixed on the broker works from the next tool call/);
+  });
+
   it("keeps the broker login and a URL token out of every line it logs", async () => {
     const config = {
       mqttUrl: "ws://u:hunter2secret@[::1]:1883/mqtt?token=example-secret",
@@ -332,7 +351,8 @@ describe("broker check", () => {
 });
 
 describe("runApp", () => {
-  it("starts on the broker Home Assistant provides and announces a URL that serves the tools", async () => {
+  it("starts on the broker Home Assistant provides and announces a URL that serves the tools", async (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
     const socketPath = join(dir, "supervisor.sock");
     fake = await fakeSupervisor(
       { mqtt: MOSQUITTO, info: { hostname: "127.0.0.1", network: { [`${APP_PORT}/tcp`]: 9584 } } },
@@ -355,6 +375,8 @@ describe("runApp", () => {
     assert.equal(response.status, 200);
     assert.ok((await toolNames(response)).includes("z2m_health_report"));
     assert.equal((await postList(`http://127.0.0.1:${port}/mcp`)).status, 404);
+    // Bound to all interfaces with no Host list, yet without the SDK's DNS rebinding warning.
+    assert.equal(warn.mock.callCount(), 0);
 
     const text = printed.join("\n");
     assert.match(text, /offers it under Model Context Protocol/);

@@ -442,6 +442,8 @@ const readTools: ToolDef[] = [
       "Read-only and generates no Zigbee traffic, so prefer it over z2m_check_updates and z2m_network_map " +
       "for routine checks. Use this to answer 'is my Zigbee network healthy?'. " +
       "Returns {bridge, totals, capabilities, issues, hints}; an empty issues object means nothing is wrong. " +
+      "totals.affected_devices counts distinct devices with at least one issue; totals.issue_count counts " +
+      "findings, so a device that is offline, stale and low on battery adds three. " +
       "Note that collect_seconds makes the call wait for that many seconds before answering.",
     inputSchema: {
       type: "object",

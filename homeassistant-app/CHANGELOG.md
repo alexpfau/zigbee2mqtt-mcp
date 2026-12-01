@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- A refused broker login is no longer retried on its own. The start-up check
+  used to try it three times, five seconds apart; it now stops at the first
+  refusal and says how to recover. When a working connection drops and the
+  broker then refuses the login, the app stops trying until the next tool
+  call, which logs in once more. Before, tool calls kept failing with "Lost
+  the connection" until the app was restarted.
+- `z2m_health_report` adds `totals.affected_devices`, the number of distinct
+  devices with at least one issue. `totals.issue_count` keeps counting
+  findings, so a device that is offline, stale and low on battery adds three.
+- The log no longer shows the MCP library's warning about binding to 0.0.0.0
+  without DNS rebinding protection. The app still accepts any `Host` name, and
+  the secret path (and the token, if set) still guards it.
+
 ## 0.8.0
 
 - First release of the Home Assistant app, running zigbee2mqtt-mcp 0.8.0.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { request } from "node:http";
 import { afterEach, describe, it } from "node:test";
 import { createLogger, type Config } from "../src/config.js";
-import { isLoopback, pathMatcher, startHttp, type HttpHandle } from "../src/http.js";
+import { isLoopback, pathMatcher, startHttp, type HttpHandle, type HttpOptions } from "../src/http.js";
 import { createServer } from "../src/server.js";
 import { selectTools, type ToolContext } from "../src/tools.js";
 import { config } from "./helpers.js";
@@ -17,13 +17,13 @@ afterEach(async () => {
 });
 
 /** Starts the transport on a free loopback port. No tool here reaches the client. */
-async function start(overrides: Partial<Config> = {}, warnings: string[] = []): Promise<string> {
+async function start(overrides: Partial<Config> = {}, warnings: string[] = [], options?: HttpOptions): Promise<string> {
   const cfg = config({ transport: "http", writeMode: "off", ...overrides });
   const ctx = { config: cfg } as ToolContext;
   const tools = selectTools(cfg.writeMode);
   const log = { ...createLogger("silent"), warn: (...args: unknown[]) => void warnings.push(args.join(" ")) };
-  handle = await startHttp(cfg, () => createServer(ctx, tools, log, "0.0.0-test"), log);
-  return `http://127.0.0.1:${handle.port}/mcp`;
+  handle = await startHttp(cfg, () => createServer(ctx, tools, log, "0.0.0-test"), log, options);
+  return `http://127.0.0.1:${handle.port}${cfg.httpPath}`;
 }
 
 function post(url: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
@@ -49,9 +49,9 @@ async function reply(response: Response): Promise<any> {
 }
 
 /** fetch refuses to set Host, so the rebinding test needs a raw request. */
-function statusForHost(url: string, host: string): Promise<number> {
+function statusForHost(url: string, host: string, headers: Record<string, string> = {}): Promise<number> {
   return new Promise((resolve, reject) => {
-    const req = request(url, { method: "POST", headers: { Host: host, "Content-Type": "application/json", Accept: "application/json, text/event-stream" } }, (res) => {
+    const req = request(url, { method: "POST", headers: { Host: host, "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers } }, (res) => {
       res.resume();
       resolve(res.statusCode ?? 0);
     });
@@ -229,5 +229,56 @@ describe("HTTP exposure warning", () => {
   it("treats only loopback names as local", () => {
     assert.ok(isLoopback("127.0.0.1") && isLoopback("localhost") && isLoopback("::1"));
     assert.ok(!isLoopback("0.0.0.0") && !isLoopback("192.168.1.10"));
+  });
+});
+
+describe("HTTP Host check for the Home Assistant app", () => {
+  const SECRET = "/private_Zx9-k_3Qw7Lm0Pn2Rt4Vy6";
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+
+  it("accepts any Host name on an all-interfaces bind, without the SDK's rebinding warning", async (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
+    const url = await start({ httpHost: "0.0.0.0", httpPath: SECRET, httpAuthToken: TOKEN }, [], { anyHost: true });
+    assert.equal(warn.mock.callCount(), 0);
+    for (const host of ["a0d7b954-zigbee2mqtt-mcp:9584", "homeassistant.local", "192.168.1.10:9584", "ha.example.ts.net"]) {
+      assert.equal(await statusForHost(url, host, auth), 200, host);
+    }
+  });
+
+  it("still refuses a wrong path and a wrong token under any Host name", async () => {
+    const url = await start({ httpHost: "0.0.0.0", httpPath: SECRET, httpAuthToken: TOKEN }, [], { anyHost: true });
+    assert.equal(await statusForHost(new URL("/mcp", url).href, "homeassistant.local", auth), 404);
+    assert.equal(await statusForHost(url, "homeassistant.local", { Authorization: "Bearer wrong" }), 401);
+    assert.equal(await statusForHost(url, "homeassistant.local"), 401);
+  });
+
+  it("parses request bodies as the SDK's app does", async () => {
+    const large = JSON.stringify({ ...LIST, padding: "x".repeat(200_000) });
+    for (const options of [{ anyHost: true }, {}]) {
+      const url = await start({ httpHost: "0.0.0.0", httpPath: SECRET }, [], options);
+      const malformed = await post(url, "{not json");
+      assert.equal(malformed.status, 400);
+      assert.equal(((await malformed.json()) as { error: { code: number } }).error.code, -32700);
+      assert.equal((await post(url, large)).status, 413, JSON.stringify(options));
+      assert.equal((await post(url, LIST)).status, 200);
+      await handle!.close();
+      handle = undefined;
+    }
+  });
+
+  it("leaves the SDK's warning in place outside the app", async (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
+    await start({ httpHost: "0.0.0.0", httpPath: SECRET });
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0]!.arguments[0]), /DNS rebinding/);
+  });
+
+  it("keeps the Host check on a loopback bind and with a Host list", async () => {
+    let url = await start({}, [], { anyHost: true });
+    assert.equal(await statusForHost(url, "evil.example"), 403);
+    await handle!.close();
+    url = await start({ httpHost: "0.0.0.0", httpAllowedHosts: ["z2m.internal"] }, [], { anyHost: true });
+    assert.equal(await statusForHost(url, "z2m.internal"), 200);
+    assert.equal(await statusForHost(url, "evil.example"), 403);
   });
 });
