@@ -297,6 +297,48 @@ const MUTANTS = [
     from: "if (value > 65_535) {",
     to: "if (false) {",
   },
+  {
+    name: "http path matched case-insensitively",
+    file: "src/http.ts",
+    from: "return timingSafeEqual(digest(trimmed), want);",
+    to: "return timingSafeEqual(digest(trimmed.toLowerCase()), digest(expected.toLowerCase()));",
+  },
+  {
+    name: "http path gate lets every path through",
+    file: "src/http.ts",
+    from: "if (isMcpPath(req.path)) return next();",
+    to: "if (isMcpPath(req.path) || req.path.length > 0) return next();",
+  },
+  {
+    name: "http path accepts unsafe characters",
+    file: "src/config.ts",
+    from: "const PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;",
+    to: "const PATH_SEGMENT = /^[^/]+$/;",
+  },
+  {
+    name: "ha app regenerates its secret path on every start",
+    file: "src/ha/app.ts",
+    from: 'if (stored) return { path: parseHttpPath(SECRET_PATH_FILE, stored), source: "stored" };',
+    to: 'if (stored && stored === "") return { path: parseHttpPath(SECRET_PATH_FILE, stored), source: "stored" };',
+  },
+  {
+    name: "ha app leaves the token out of its announcement",
+    file: "src/ha/app.ts",
+    from: "const message = discoveryMessage(hostname, bound, secret.path, token);",
+    to: "const message = discoveryMessage(hostname, bound, secret.path);",
+  },
+  {
+    name: "ha app lets env_vars override an option",
+    file: "src/ha/app.ts",
+    from: "if (OWNED.has(key)) {",
+    to: 'if (OWNED.has(key) && key === "") {',
+  },
+  {
+    name: "ha supervisor token sent over the socket",
+    file: "src/ha/supervisor.ts",
+    from: 'headers.Host = "supervisor";',
+    to: 'headers.Host = "supervisor";\n        if (target.token) headers.Authorization = `Bearer ${target.token}`;',
+  },
 ];
 
 const filter = process.argv[2];
