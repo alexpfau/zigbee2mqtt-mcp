@@ -72,7 +72,9 @@ Good to know:
 - **Not discovered?** If you updated Home Assistant after starting the app,
   restart the app. You can also add the integration by hand: **Settings >
   Devices & services > Add integration > Model Context Protocol**, with the
-  app URL from the log.
+  app URL from the log. That works only while
+  [`http_auth_token`](#http_auth_token) is empty, because Home Assistant has
+  no way to send a token for a server added by hand.
 - **Ignore** on the discovered entry hides it if you do not want Assist to use
   the app.
 
@@ -178,7 +180,7 @@ Home Assistant along with the URL.
 
 > **Home Assistant 2026.12 or newer only.** Older releases ignore the token,
 > so the discovered entry cannot connect. Leave this empty on Home Assistant
-> 2026.10 and 2026.11.
+> 2026.10 and 2026.11, and whenever you add the integration by hand.
 
 Clients that only take a URL, such as some AI web apps, cannot send a token.
 Leave it empty if you use one of those.

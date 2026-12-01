@@ -154,8 +154,10 @@ describe("app settings", () => {
       secretPath: "/private_x",
       port: APP_PORT,
       log: recorder(),
+      hostname: "abcd1234-zigbee2mqtt-mcp",
     });
     assert.deepEqual(env, {
+      Z2M_MQTT_CLIENT_ID: "zigbee2mqtt-mcp-abcd1234-zigbee2mqtt-mcp",
       Z2M_STALE_HOURS: "48",
       Z2M_TRANSPORT: "http",
       Z2M_HTTP_HOST: "0.0.0.0",
@@ -175,6 +177,16 @@ describe("app settings", () => {
       () => appEnv({ options: { http_auth_token: "two words" }, broker: BROKER, secretPath: "/p", port: 1, log: recorder() }),
       /^Error: http_auth_token must not contain whitespace$/,
     );
+  });
+
+  it("gives each app its own MQTT client ID, which env_vars may still set", () => {
+    const input = { broker: BROKER, secretPath: "/p", port: 1, log: recorder() };
+    assert.notEqual(
+      appEnv({ ...input, options: {}, hostname: "aaaa-zigbee2mqtt-mcp" }).Z2M_MQTT_CLIENT_ID,
+      appEnv({ ...input, options: {}, hostname: "bbbb-zigbee2mqtt-mcp-local" }).Z2M_MQTT_CLIENT_ID,
+    );
+    const custom = appEnv({ ...input, options: { env_vars: ["Z2M_MQTT_CLIENT_ID=mine"] }, hostname: "h" });
+    assert.equal(custom.Z2M_MQTT_CLIENT_ID, "mine");
   });
 });
 

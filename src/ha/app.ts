@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import { createLogger, parseHttpPath, type LogLevel, type Logger } from "../config.js";
 import { start, type Started } from "../start.js";
@@ -183,15 +184,21 @@ export interface AppEnvInput {
   secretPath: string;
   port: number;
   log: Logger;
+  /** The container's hostname, unique per app; defaults to this machine's. */
+  hostname?: string;
 }
 
 /** The server settings the app runs with. */
-export function appEnv({ options, broker, secretPath, port, log }: AppEnvInput): Record<string, string> {
+export function appEnv({ options, broker, secretPath, port, log, hostname = osHostname() }: AppEnvInput): Record<string, string> {
   const token = typeof options.http_auth_token === "string" ? options.http_auth_token : "";
   // Checked here so the error names the option rather than the variable.
   if (/\s/.test(token)) throw new Error("http_auth_token must not contain whitespace");
 
   const env: Record<string, string> = {
+    // Containers reuse low process IDs, so the default client ID, which ends
+    // in the PID, could collide with another app on the same broker, and the
+    // broker would keep disconnecting one of them. env_vars may override it.
+    Z2M_MQTT_CLIENT_ID: `zigbee2mqtt-mcp-${hostname}`,
     ...extraEnv(options.env_vars, log),
     Z2M_TRANSPORT: "http",
     // Tunnels and proxies arrive under any Host name, and the secret path

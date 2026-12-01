@@ -116,12 +116,18 @@ jobs:
     permissions:
       contents: read
       packages: write # push to ghcr.io
+    # Two runs must not both find a version missing and both push it.
+    concurrency:
+      group: ha-app-image
+      cancel-in-progress: false
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/zigbee2mqtt-mcp-ha-app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify the app version matches the package and the tag
+      # A release image is built from the commit its tag names, on a manual
+      # dispatch too, so a branch can never publish under a release version.
+      - name: Verify the version and that this is the release tag's commit
         id: version
         run: |
           version="$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' homeassistant-app/config.yaml)"
@@ -132,6 +138,14 @@ jobs:
           fi
           if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
             echo "Tag $GITHUB_REF_NAME does not match the app version $version" >&2
+            exit 1
+          fi
+          if ! git fetch --quiet --depth=1 origin "+refs/tags/v$version:refs/tags/v$version"; then
+            echo "Tag v$version does not exist; push it before publishing the app image" >&2
+            exit 1
+          fi
+          if [ "$(git rev-parse "v$version^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "This run is not on the commit tagged v$version; run it from the tag" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -145,17 +159,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Installed apps pull by version, so a published version must never
-      # change. Skipping it also lets a manual dispatch finish a release.
+      # change. Skipping it also lets a rerun finish a release. Only a clear
+      # "not found" counts as missing; any other registry error stops here.
       - name: Check whether this version is already published
         id: published
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
-            echo "$IMAGE:$VERSION is already published; skipping"
+          if out="$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1)"; then
+            echo "$IMAGE:$VERSION is already published; skipping the build"
             echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
+          elif grep -qiE 'not found|manifest unknown|name unknown' <<<"$out"; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out" >&2
+            echo "Could not tell whether $IMAGE:$VERSION is published" >&2
+            exit 1
           fi
 
       - name: Build and push
@@ -171,6 +190,20 @@ jobs:
           tags: ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
           build-args: |
             BUILD_VERSION=${{ steps.version.outputs.version }}
+
+      # GitHub creates a new container package as private, and Home Assistant
+      # pulls without credentials. Stop before the release until it is public.
+      - name: Anyone can pull it
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker logout ghcr.io
+          if ! out="$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1)"; then
+            echo "$out" >&2
+            echo "::error::$IMAGE:$VERSION cannot be pulled without credentials. Set the package's visibility to Public once (Package settings > Danger Zone > Change visibility), then re-run this job."
+            exit 1
+          fi
+          echo "$IMAGE:$VERSION is public"
 
   release:
     needs: [publish, app-image]
