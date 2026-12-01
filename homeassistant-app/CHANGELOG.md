@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
+- Adds an icon and logo for the app store.
 - A refused broker login is no longer retried on its own. The start-up check
   used to try it three times, five seconds apart; it now stops at the first
   refusal and says how to recover. When a working connection drops and the
