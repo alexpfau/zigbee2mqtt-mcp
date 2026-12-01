@@ -30,3 +30,11 @@ updates:
       # land the image on a line that is already end-of-life. Bump by hand.
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: docker
+    directory: /homeassistant-app
+    schedule:
+      interval: weekly
+    ignore:
+      # Same reason as above.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
