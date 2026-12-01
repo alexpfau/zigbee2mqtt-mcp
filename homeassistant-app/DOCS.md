@@ -245,6 +245,16 @@ the server reachable only from Home Assistant and other apps.
   for discovery. It has no access to the Home Assistant API, and it stores
   nothing but the secret path in its data folder.
 
+## Removing the app
+
+Uninstall the app under **Settings > Apps**. Home Assistant then removes its
+Model Context Protocol entry by itself.
+
+Uninstall first rather than deleting the entry first. When you delete the
+entry while the app is still installed, Home Assistant offers the app again as
+a Discovered card, and that card stays after the uninstall and fails with
+"Failed to connect". If you see one, select **Ignore**.
+
 ## Troubleshooting
 
 ### The app stops with "No MQTT broker found"
@@ -262,6 +272,10 @@ Zigbee2MQTT is not running, or `base_topic` does not match its
 - If `http_auth_token` is set, your Home Assistant must be 2026.12 or newer.
 - After changing `secret_path` or the token, restart the app; Home Assistant
   then picks up the new URL.
+- If the card belongs to an app that is no longer installed, select
+  **Ignore**. Home Assistant keeps a Discovered card after its app is
+  uninstalled, and that card can no longer connect. See
+  [Removing the app](#removing-the-app) for how to avoid it.
 
 ### "Warning: Server is binding to 0.0.0.0 without DNS rebinding protection"
 
