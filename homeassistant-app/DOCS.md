@@ -49,7 +49,9 @@ Home Assistant or anywhere else that reaches the same broker.
    ```
 
    A line starting `MQTT broker: not working` instead says what failed: the
-   address, the login, or a `base_topic` no Zigbee2MQTT answers under.
+   address, the login, or a `base_topic` no Zigbee2MQTT answers under. See
+   [Tools fail with "Not authorized"](#tools-fail-with-not-authorized) when
+   the broker refused the login.
 
 With the Mosquitto broker app installed, the app needs no configuration: it
 asks Home Assistant for the broker's address and gets a login of its own. If
@@ -262,6 +264,19 @@ a Discovered card, and that card stays after the uninstall and fails with
 Install and start the Mosquitto broker app, then restart this app. Or set
 `mqtt_url` and the login of the broker Zigbee2MQTT uses.
 
+### Tools fail with "Not authorized"
+
+The broker refused the app's login. The app does not try a refused login
+again on its own, so the broker's log shows one failed login. Each tool call
+after that tries once more.
+
+- If the login comes from the Mosquitto broker app, restart this app so it
+  asks Home Assistant for the login again.
+- If you set `mqtt_username` and `mqtt_password`, correct them and restart
+  the app. It reads its login only at start.
+- If the login is fixed on the broker instead, for example by adding the user
+  to the Mosquitto broker app, the next tool call connects without a restart.
+
 ### Tools fail with "received no retained … bridge/devices message"
 
 Zigbee2MQTT is not running, or `base_topic` does not match its
@@ -276,11 +291,6 @@ Zigbee2MQTT is not running, or `base_topic` does not match its
   **Ignore**. Home Assistant keeps a Discovered card after its app is
   uninstalled, and that card can no longer connect. See
   [Removing the app](#removing-the-app) for how to avoid it.
-
-### "Warning: Server is binding to 0.0.0.0 without DNS rebinding protection"
-
-This line in the log comes from the MCP library and is expected: the secret
-path does that job here.
 
 ### The app restarts by itself
 

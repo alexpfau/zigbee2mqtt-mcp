@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { BrokerAuthError } from "../client.js";
 import { createLogger, parseHttpPath, type Config, type LogLevel, type Logger } from "../config.js";
 import { redactUrl, scrubSecrets } from "../redact.js";
 import { SERVER_TITLE } from "../server.js";
@@ -205,7 +206,8 @@ export function appEnv({ options, broker, secretPath, port, log, hostname = osHo
     ...extraEnv(options.env_vars, log),
     Z2M_TRANSPORT: "http",
     // Tunnels and proxies arrive under any Host name, and the secret path
-    // already defeats DNS rebinding, so no Host list is set.
+    // already defeats DNS rebinding, so no Host list is set; runApp passes
+    // anyHost so the SDK does not warn about the missing list.
     Z2M_HTTP_HOST: "0.0.0.0",
     Z2M_HTTP_PORT: String(port),
     Z2M_HTTP_PATH: secretPath,
@@ -310,6 +312,7 @@ export async function checkBroker(
     return { ok: false, message: "MQTT broker: check stopped by shutdown." };
   };
   let reason = "";
+  let refused = false;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (signal?.aborted) return stopped();
     try {
@@ -325,6 +328,9 @@ export async function checkBroker(
       if (signal?.aborted) return stopped();
       // The reason can quote the broker URL, with its login or token.
       reason = scrubSecrets((error as Error).message, config);
+      // Another try with the same login only adds a failed login on the broker.
+      refused = error instanceof BrokerAuthError;
+      if (refused) break;
       if (attempt < attempts) {
         log.debug(`broker check ${attempt}/${attempts} failed, retrying: ${reason}`);
         await sleep(delayMs, undefined, { signal }).catch(() => undefined);
@@ -332,9 +338,12 @@ export async function checkBroker(
     }
   }
   if (signal?.aborted) return stopped();
-  const message =
-    `MQTT broker: not working: ${reason.replace(/\.?\s*$/, ".")} Tools fail until this is fixed. ` +
-    `Check mqtt_url, mqtt_username and mqtt_password (or the Mosquitto broker app) and base_topic.`;
+  const fix = refused
+    ? "The broker refused the login, so the app does not try it again on its own. Check mqtt_username and " +
+      "mqtt_password (or the Mosquitto broker app), then restart this app, which reads the login at start. " +
+      "A login fixed on the broker works from the next tool call."
+    : "Check mqtt_url, mqtt_username and mqtt_password (or the Mosquitto broker app) and base_topic.";
+  const message = `MQTT broker: not working: ${reason.replace(/\.?\s*$/, ".")} Tools fail until this is fixed. ${fix}`;
   log.error(message);
   return { ok: false, message };
 }
@@ -396,7 +405,7 @@ export async function runApp({
   }
   Object.assign(process.env, env);
 
-  const started = await start({ serverName: APP_SERVER_NAME });
+  const started = await start({ serverName: APP_SERVER_NAME, anyHost: true });
   const bound = started.http?.port ?? port;
 
   let hostname: string | undefined;

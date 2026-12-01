@@ -85,7 +85,7 @@ Add to your MCP configuration:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `Z2M_MQTT_URL` | *required* | Broker URL. `mqtt://`, `mqtts://`, `ws://`, `wss://` |
-| `Z2M_MQTT_USERNAME` / `Z2M_MQTT_PASSWORD` | – | Broker credentials |
+| `Z2M_MQTT_USERNAME` / `Z2M_MQTT_PASSWORD` | – | Broker credentials. A refused login is not retried on its own; the next tool call tries once |
 | `Z2M_BASE_TOPIC` | `zigbee2mqtt` | Must match `mqtt.base_topic` |
 | `Z2M_MQTT_CLIENT_ID` | `zigbee2mqtt-mcp-<pid>` | Override if your broker requires a fixed client ID |
 | `Z2M_WRITE_MODE` | `safe` | `off`, `safe` or `full` |
@@ -182,7 +182,7 @@ Opt in to the destructive tier only when you want it:
 | `z2m_bridge_info` | Version, coordinator, channel, PAN ID, permit_join, restart_required, runtime stats |
 | `z2m_list_devices` | Filter and sort devices by type, availability, link quality, battery, pending update |
 | `z2m_get_device` | Exposes, settable options, endpoints, bindings, configured reportings, current state |
-| `z2m_health_report` | Whole-estate audit in one call |
+| `z2m_health_report` | Whole-estate audit in one call. `totals.affected_devices` counts devices with an issue; `totals.issue_count` counts findings, so one device can add several |
 | `z2m_network_map` | Mesh topology with parent, depth, link quality, orphan detection |
 | `z2m_list_groups` | Groups, members and scenes |
 | `z2m_get_logs` | Bridge logs and lifecycle events, buffered or watched live |

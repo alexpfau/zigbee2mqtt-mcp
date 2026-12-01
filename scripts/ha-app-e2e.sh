@@ -128,6 +128,33 @@ if [ "${mode}" = "badlogin" ]; then
     exit 1
   fi
   echo "ok   the app keeps serving"
+  # A refused login is not retried on its own. The fake Home Assistant makes
+  # one tool call when the app announces itself, which may log in once more,
+  # so count after that call and again 30s later: the counts must not move.
+  for _ in $(seq 1 60); do
+    curl -fsS "${admin}" > "${work}/result.json"
+    if node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1])).result.state; process.exit(s==="done"||s==="failed"?0:1)' "${work}/result.json"; then
+      break
+    fi
+    sleep 1
+  done
+  count_refusals() {
+    app_refusals="$(docker logs "${id}-app" 2>&1 | grep -cE "mqtt error: .*(Not authorized|Bad username or password)" || true)"
+    broker_refusals="$(docker logs "${id}-mosquitto" 2>&1 | grep -ciE "not authori[sz]ed" || true)"
+  }
+  count_refusals
+  app_before="${app_refusals}"
+  broker_before="${broker_refusals}"
+  sleep 30
+  count_refusals
+  if [ "${app_refusals}" != "${app_before}" ] || [ "${broker_refusals}" != "${broker_before}" ] \
+    || [ "${broker_refusals}" -lt 1 ] || [ "${broker_refusals}" -gt 2 ] || [ "${app_refusals}" != "${broker_refusals}" ]; then
+    echo "FAIL expected one refused login at start and at most one for the tool call, none in the next 30s;" \
+      "the app logged ${app_before} then ${app_refusals}, the broker ${broker_before} then ${broker_refusals}" >&2
+    echo "--- broker log"; docker logs "${id}-mosquitto" 2>&1 | tail -n 30 >&2
+    exit 1
+  fi
+  echo "ok   ${broker_refusals} refused login(s), none repeated in 30s"
   exit 0
 fi
 

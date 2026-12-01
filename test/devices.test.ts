@@ -151,6 +151,7 @@ describe("buildHealthReport", () => {
     const out = report([device({ linkquality: 120, battery: 90 })]);
     assert.deepEqual(out.issues, {});
     assert.equal(out.totals.issue_count, 0);
+    assert.equal(out.totals.affected_devices, 0);
   });
 
   it("omits empty issue classes rather than returning empty arrays", () => {
@@ -277,6 +278,22 @@ describe("buildHealthReport", () => {
   it("sums issue_count across every class", () => {
     const out = report([device({ availability: "offline", linkquality: 5, battery: 2 })]);
     assert.equal(out.totals.issue_count, 3);
+  });
+
+  it("counts a device on several issue lists once in affected_devices", () => {
+    const out = report([device({ availability: "offline", linkquality: 5, battery: 2 })]);
+    assert.equal(out.totals.affected_devices, 1);
+  });
+
+  it("counts each affected device once, and healthy devices not at all", () => {
+    const out = report([
+      device({ friendly_name: "a", ieee_address: "0xa", availability: "offline", linkquality: 5, battery: 2 }),
+      device({ friendly_name: "b", ieee_address: "0xb", availability: "offline", linkquality: 100 }),
+      device({ friendly_name: "c", ieee_address: "0xc", battery: 2, linkquality: 100 }),
+      device({ friendly_name: "d", ieee_address: "0xd", linkquality: 100, battery: 90 }),
+    ]);
+    assert.equal(out.totals.issue_count, 5);
+    assert.equal(out.totals.affected_devices, 3);
   });
 
   describe("hints", () => {

@@ -7,7 +7,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { NextFunction, Request, Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import { DEFAULT_HTTP_PATH, type Config, type Logger } from "./config.js";
 
 export const MCP_PATH = DEFAULT_HTTP_PATH;
@@ -74,14 +74,30 @@ export function pathMatcher(expected: string): (path: string) => boolean {
  * `createServer`, so there are no sessions to expire and any number of
  * clients can share the one process.
  */
+export interface HttpOptions {
+  /**
+   * Accept any Host header on a non-loopback bind with no Host list. The Home
+   * Assistant app sets this: it is reached under names it cannot know (its own
+   * hostname, the Home Assistant address, a proxy or tunnel), and DNS
+   * rebinding gains nothing there because a rebinding page still needs the
+   * secret path, and the token if one is set. It only skips the SDK's warning
+   * for that bind; loopback binds and explicit Host lists keep their check.
+   */
+  anyHost?: boolean;
+}
+
 export async function startHttp(
   config: Config,
   createServer: () => Server,
   log: Logger,
+  { anyHost = false }: HttpOptions = {},
 ): Promise<HttpHandle> {
-  // With no explicit list the SDK only checks the Host header on loopback
-  // binds, which is where DNS rebinding applies.
-  const app = createMcpExpressApp({ host: config.httpHost, allowedHosts: config.httpAllowedHosts });
+  const app =
+    anyHost && !config.httpAllowedHosts && !isLoopback(config.httpHost)
+      ? express().use(express.json())
+      : // With no explicit list the SDK only checks the Host header on
+        // loopback binds, which is where DNS rebinding applies.
+        createMcpExpressApp({ host: config.httpHost, allowedHosts: config.httpAllowedHosts });
 
   const isMcpPath = pathMatcher(config.httpPath);
   // Ahead of authentication, so no other path reveals whether a token is set.
