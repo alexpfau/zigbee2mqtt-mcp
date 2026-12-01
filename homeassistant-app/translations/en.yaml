@@ -1,0 +1,49 @@
+configuration:
+  mqtt_url:
+    name: MQTT broker URL
+    description: >-
+      Leave empty to use the broker Home Assistant provides, usually the
+      Mosquitto broker app. Set it for another broker, for example
+      mqtt://192.168.1.10:1883. mqtt://, mqtts://, ws:// and wss:// work.
+  mqtt_username:
+    name: MQTT username
+    description: Only used with MQTT broker URL.
+  mqtt_password:
+    name: MQTT password
+    description: Only used with MQTT broker URL.
+  base_topic:
+    name: Base topic
+    description: >-
+      Must match mqtt.base_topic in your Zigbee2MQTT configuration.
+  write_mode:
+    name: Write mode
+    description: >-
+      off offers read-only tools. safe adds changes that are easy to undo,
+      such as pairing, renaming and binding. full adds device removal,
+      firmware updates and restarting the bridge.
+  log_level:
+    name: Log level
+    description: How much the app writes to its log.
+  http_auth_token:
+    name: Access token
+    description: >-
+      Optional. When set, clients must also send it as a Bearer token.
+      Home Assistant 2026.12 and newer receive it automatically; older
+      releases then cannot use the discovered server.
+  secret_path:
+    name: Secret path
+    description: >-
+      Optional. Replaces the generated secret path in the server's URL, for
+      example to change it. Use letters, digits and . _ ~ - only, and make it
+      long enough that nobody can guess it.
+  env_vars:
+    name: Extra settings
+    description: >-
+      Further server settings as Z2M_NAME=value, for example
+      Z2M_STALE_HOURS=48. Settings that have an option above are ignored
+      here.
+network:
+  9584/tcp: >-
+    Port for MCP clients on your network, or a tunnel or reverse proxy.
+    Disable it to keep the server reachable only from Home Assistant and
+    other apps.

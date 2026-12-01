@@ -1,0 +1,5 @@
+# Makes this GitHub repository installable as a Home Assistant app
+# repository. The app itself lives in homeassistant-app/.
+name: Zigbee2MQTT MCP
+url: https://github.com/alexpfau/zigbee2mqtt-mcp
+maintainer: Alex Pfau

@@ -84,6 +84,82 @@ jobs:
       - name: Report image size
         run: docker image ls zigbee2mqtt-mcp:ci --format '{{.Size}}'
 
+  # The Home Assistant app in homeassistant-app/: its configuration, and its
+  # image on both architectures Home Assistant supports, run the way the
+  # Supervisor runs it.
+  ha-app-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The app installs the image tagged with its config.yaml version, which
+      # the release workflow builds from the package version.
+      - name: Versions agree
+        run: |
+          pkg="$(node -p "require('./package.json').version")"
+          server="$(node -p "const s = require('./server.json'); [s.version, ...s.packages.map((p) => p.version)].join(' ')")"
+          app="$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' homeassistant-app/config.yaml)"
+          echo "package.json $pkg, server.json $server, homeassistant-app/config.yaml $app"
+          if [ -z "$app" ]; then
+            echo "::error file=homeassistant-app/config.yaml::no version found"
+            exit 1
+          fi
+          for v in $server $app; do
+            if [ "$v" != "$pkg" ]; then
+              echo "::error::versions differ: package.json $pkg, server.json $server, homeassistant-app/config.yaml $app"
+              exit 1
+            fi
+          done
+
+      - name: Lint the app configuration
+        uses: frenck/action-addon-linter@479f4f053b96ed00a83ce2c7d8f858e22475aa98 # v2.21.3
+        with:
+          path: ./homeassistant-app
+
+  ha-app:
+    name: ha-app (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        run: |
+          docker build -f homeassistant-app/Dockerfile \
+            --build-arg BUILD_VERSION=ci --build-arg BUILD_ARCH=${{ matrix.arch }} \
+            -t zigbee2mqtt-mcp-ha-app:ci .
+
+      - name: Ships no source, tests or dev dependencies
+        run: |
+          docker run --rm --entrypoint sh zigbee2mqtt-mcp-ha-app:ci -c '
+            for p in /app/src /app/test /app/dist-test /app/tsconfig.json /app/node_modules/typescript /app/homeassistant-app; do
+              if [ -e "$p" ]; then echo "unexpected in image: $p"; exit 1; fi
+            done
+            test -f /app/dist/ha/main.js || { echo "missing /app/dist/ha/main.js"; exit 1; }
+            echo "runtime layer is clean"
+          '
+
+      # Mosquitto with a login and retained Zigbee2MQTT topics, and a fake
+      # Supervisor that also connects to the announced URL as Home Assistant.
+      - name: Supervisor over TCP, with an access token
+        run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci tcp
+
+      - name: Supervisor over the app's socket only
+        run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci socket
+
+      - name: Stops and says why without a broker
+        run: scripts/ha-app-e2e.sh zigbee2mqtt-mcp-ha-app:ci nobroker
+
+      - name: Report image size
+        run: docker image ls zigbee2mqtt-mcp-ha-app:ci --format '{{.Size}}'
+
   audit:
     runs-on: ubuntu-latest
     steps:

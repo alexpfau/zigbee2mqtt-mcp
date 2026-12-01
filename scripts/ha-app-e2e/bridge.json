@@ -1,0 +1,21 @@
+{
+  "zigbee2mqtt/bridge/state": { "state": "online" },
+  "zigbee2mqtt/bridge/info": {
+    "version": "2.6.3",
+    "coordinator": { "ieee_address": "0x00124b0000000001", "type": "zStack3x0", "meta": { "revision": 20240710 } },
+    "network": { "channel": 15, "pan_id": 6754, "extended_pan_id": "0xdddddddddddddddd" },
+    "log_level": "info",
+    "permit_join": false,
+    "config": { "advanced": { "last_seen": "ISO_8601" } }
+  },
+  "zigbee2mqtt/bridge/devices": [
+    { "ieee_address": "0x00124b0000000001", "type": "Coordinator", "network_address": 0, "friendly_name": "Coordinator", "supported": true, "disabled": false, "interview_state": "SUCCESSFUL", "endpoints": {} },
+    { "ieee_address": "0x00158d0001000001", "type": "Router", "network_address": 1001, "friendly_name": "hall_plug", "supported": true, "disabled": false, "interview_state": "SUCCESSFUL", "power_source": "Mains (single phase)", "definition": { "model": "SP 120", "vendor": "Innr", "description": "Smart plug", "exposes": [] }, "endpoints": { "1": {} } },
+    { "ieee_address": "0x00158d0001000002", "type": "EndDevice", "network_address": 1002, "friendly_name": "kitchen_sensor", "supported": true, "disabled": false, "interview_state": "SUCCESSFUL", "power_source": "Battery", "definition": { "model": "WSDCGQ11LM", "vendor": "Aqara", "description": "Temperature sensor", "exposes": [] }, "endpoints": { "1": {} } }
+  ],
+  "zigbee2mqtt/bridge/groups": [],
+  "zigbee2mqtt/hall_plug": { "state": "ON", "linkquality": 120 },
+  "zigbee2mqtt/kitchen_sensor": { "temperature": 21.5, "battery": 12, "linkquality": 18 },
+  "zigbee2mqtt/hall_plug/availability": { "state": "online" },
+  "zigbee2mqtt/kitchen_sensor/availability": { "state": "online" }
+}
