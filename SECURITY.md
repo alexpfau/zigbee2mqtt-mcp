@@ -17,8 +17,8 @@ please upgrade before reporting.
 
 | Version | Supported |
 | --- | --- |
-| 0.6.x | yes |
-| < 0.6 | no |
+| 0.8.x | yes |
+| < 0.8 | no |
 
 ## What this server can do
 
