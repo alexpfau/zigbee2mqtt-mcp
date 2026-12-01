@@ -59,10 +59,20 @@ jobs:
             exit 1
           fi
 
-      - run: npm publish
+      # Skipping an already published version lets a manual dispatch finish a
+      # release whose later steps failed, instead of dying on EPUBLISHCONFLICT.
+      - name: Publish to npm
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if curl -fsS -o /dev/null "https://registry.npmjs.org/$name/$version"; then
+            echo "$name@$version is already on npm; skipping"
+          else
+            npm publish
+          fi
 
       - name: Publish to the MCP Registry
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         env:
           # Pinned by version and digest: this binary runs in a job that can mint
           # OIDC tokens, so 'latest' would be an unreviewed dependency.
@@ -74,12 +84,27 @@ jobs:
           curl -fsSL "$url" -o mcp-publisher.tar.gz
           echo "${PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf mcp-publisher.tar.gz mcp-publisher
-          version="${GITHUB_REF_NAME#v}"
-          # Keep server.json in lockstep with the tag rather than by hand.
+          name="$(node -p "require('./package.json').name")"
+          # On a tag this equals the tag, which an earlier step verified.
+          version="$(node -p "require('./package.json').version")"
+          # Keep server.json in lockstep with the release rather than by hand.
           jq --arg v "$version" '.version = $v | .packages[].version = $v' server.json > server.tmp
           mv server.tmp server.json
+          # The registry validates against npm, which can take minutes to serve
+          # a version it has just accepted. Wait for it rather than fail.
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null "https://registry.npmjs.org/$name/$version"; then break; fi
+            if [ "$i" = 30 ]; then echo "$name@$version never appeared on npm" >&2; exit 1; fi
+            echo "waiting for $name@$version on npm ($i/30)"
+            sleep 10
+          done
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          for i in 1 2 3; do
+            if ./mcp-publisher publish; then exit 0; fi
+            echo "registry publish failed (attempt $i/3)"
+            sleep 30
+          done
+          exit 1
 
   release:
     needs: publish
