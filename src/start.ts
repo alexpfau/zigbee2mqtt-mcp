@@ -26,8 +26,15 @@ export const version = packageVersion();
 export interface Started {
   config: Config;
   log: Logger;
+  /** The one MQTT client every request shares; it connects on first use. */
+  client: Z2MClient;
   /** Set when serving over HTTP; resolves only once the port is listening. */
   http?: HttpHandle;
+}
+
+export interface StartOptions {
+  /** The MCP server name; the command line keeps the default. */
+  serverName?: string;
 }
 
 /**
@@ -35,7 +42,7 @@ export interface Started {
  * signal handlers that shut it down. Shared by the command line entry point
  * and the Home Assistant app.
  */
-export async function start(): Promise<Started> {
+export async function start({ serverName }: StartOptions = {}): Promise<Started> {
   let config: Config;
   let configError: string | undefined;
   try {
@@ -67,19 +74,19 @@ export async function start(): Promise<Started> {
   process.on("SIGTERM", shutdown);
 
   if (config.transport === "http") {
-    http = await startHttp(config, () => createServer(ctx, tools, log, version), log);
+    http = await startHttp(config, () => createServer(ctx, tools, log, version, serverName), log);
     log.info(`ready on http://${config.httpHost}:${http.port}${config.httpPath}`);
-    return { config, log, http };
+    return { config, log, client, http };
   }
 
-  const server = createServer(ctx, tools, log, version);
+  const server = createServer(ctx, tools, log, version, serverName);
   // The open MQTT socket keeps the event loop alive, so the process would
   // otherwise outlive the client that spawned it.
   server.onclose = shutdown;
 
   await server.connect(new StdioServerTransport());
   log.info("ready on stdio");
-  return { config, log };
+  return { config, log, client };
 }
 
 /**

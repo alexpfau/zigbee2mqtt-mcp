@@ -14,7 +14,7 @@ const expect = (ok, what) => {
 expect(result.state === "done", `the app announced itself and the server answered (${result.state}${result.error ? `: ${result.error}` : ""})`);
 const url = result.discovery?.config?.url ?? "";
 expect(new RegExp(`^http://${appHost}:9584/private_[A-Za-z0-9_-]{22}$`).test(url), "the announced URL is the app hostname, port 9584 and a 128-bit secret path");
-expect(result.initialize?.status === 200 && result.initialize?.server?.name === "zigbee2mqtt-mcp", "initialize succeeds at the announced URL");
+expect(result.initialize?.status === 200 && result.initialize?.server?.name === "Zigbee2MQTT MCP", "initialize succeeds at the announced URL, as Zigbee2MQTT MCP");
 expect((result.tools ?? []).length >= 15 && result.tools.includes("z2m_health_report"), `tools/list offers the tools (${(result.tools ?? []).length})`);
 expect(result.health?.status === 200 && result.health?.isError !== true, "z2m_health_report runs against the broker");
 expect(/kitchen_sensor/.test(result.health?.text ?? ""), "the health report reads the seeded Zigbee2MQTT bridge");

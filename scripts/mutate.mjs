@@ -334,6 +334,24 @@ const MUTANTS = [
     to: 'if (OWNED.has(key) && key === "") {',
   },
   {
+    name: "ha app gives up on the broker one try early",
+    file: "src/ha/app.ts",
+    from: "for (let attempt = 1; attempt <= attempts; attempt++) {",
+    to: "for (let attempt = 1; attempt < attempts; attempt++) {",
+  },
+  {
+    name: "ha app reports the npm name to Home Assistant",
+    file: "src/ha/app.ts",
+    from: "const started = await start({ serverName: APP_SERVER_NAME });",
+    to: "const started = await start();",
+  },
+  {
+    name: "ha app banner lists the app URL first",
+    file: "src/ha/app.ts",
+    from: "  if (hostname) lines.push(`App URL",
+    to: "  if (hostname) lines.splice(4, 0, `App URL",
+  },
+  {
     name: "ha supervisor token sent over the socket",
     file: "src/ha/supervisor.ts",
     from: 'headers.Host = "supervisor";',

@@ -3,6 +3,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import { createLogger, parseHttpPath, type LogLevel, type Logger } from "../config.js";
+import { redactUrl } from "../redact.js";
+import { SERVER_TITLE } from "../server.js";
 import { start, type Started } from "../start.js";
 import { SupervisorError, type Supervisor } from "./supervisor.js";
 
@@ -249,18 +251,18 @@ export interface BannerInput {
 
 export function banner({ path, port, hostname, hostPort, announced, tokenRequired }: BannerInput): string[] {
   const rule = "-".repeat(72);
-  const lines = [rule, "Zigbee2MQTT MCP is ready.", ""];
+  const lines = [rule, "Zigbee2MQTT MCP is listening. The MQTT broker check follows below.", ""];
   lines.push(
     announced
-      ? "Home Assistant: Settings > Devices & services offers it under Model Context Protocol."
-      : "Home Assistant: not announced. Add the integration Model Context Protocol by hand with the app URL below.",
+      ? "Home Assistant: Settings > Devices & services offers it under Model Context Protocol Client."
+      : "Home Assistant: not announced. Add the integration Model Context Protocol Client by hand with the app URL below.",
   );
-  if (hostname) lines.push(`App URL, for Home Assistant and other apps such as a tunnel: http://${hostname}:${port}${path}`);
   if (hostPort === null) {
     lines.push(`Not reachable from your network: port ${port}/tcp is not published (app Configuration > Network).`);
   } else {
     lines.push(`From your network: http://<your Home Assistant address>:${hostPort ?? port}${path}`);
   }
+  if (hostname) lines.push(`App URL, for Home Assistant and other apps such as a tunnel: http://${hostname}:${port}${path}`);
   lines.push(
     "",
     tokenRequired
@@ -271,25 +273,99 @@ export function banner({ path, port, hostname, hostPort, announced, tokenRequire
   return lines;
 }
 
+/** What the broker check needs from the MQTT client. */
+export interface BrokerProbe {
+  snapshot(): Promise<{ info?: Record<string, unknown>; devices: unknown[] }>;
+}
+
+export interface BrokerCheckOptions {
+  attempts: number;
+  delayMs: number;
+}
+
+export const BROKER_CHECK: BrokerCheckOptions = { attempts: 3, delayMs: 5_000 };
+
+export interface BrokerCheckResult {
+  ok: boolean;
+  message: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Connects to the broker once at start, so a wrong address, login or base
+ * topic shows in the log right away instead of on the first tool call. A
+ * broker app that starts after this one gets a few more tries. The result is
+ * logged either way and never stops the server; tools connect again on use.
+ */
+export async function checkBroker(
+  client: BrokerProbe,
+  brokerUrl: string,
+  baseTopic: string,
+  log: Logger,
+  { attempts, delayMs }: BrokerCheckOptions = BROKER_CHECK,
+): Promise<BrokerCheckResult> {
+  let reason = "";
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const { info, devices } = await client.snapshot();
+      const count = devices.filter((device) => (device as { type?: unknown }).type !== "Coordinator").length;
+      const version = typeof info?.version === "string" ? ` ${info.version}` : "";
+      const message =
+        `MQTT broker: connected to ${redactUrl(brokerUrl)}; Zigbee2MQTT${version} answers under ` +
+        `'${baseTopic}' with ${count} device${count === 1 ? "" : "s"}.`;
+      log.info(message);
+      return { ok: true, message };
+    } catch (error) {
+      reason = (error as Error).message;
+      if (attempt < attempts) {
+        log.debug(`broker check ${attempt}/${attempts} failed, retrying: ${reason}`);
+        await sleep(delayMs);
+      }
+    }
+  }
+  const message =
+    `MQTT broker: not working: ${reason.replace(/\.?\s*$/, ".")} Tools fail until this is fixed. ` +
+    `Check mqtt_url, mqtt_username and mqtt_password (or the Mosquitto broker app) and base_topic.`;
+  log.error(message);
+  return { ok: false, message };
+}
+
 export interface RunAppDeps {
   dataDir: string;
   supervisor?: Supervisor;
   /** Port to listen on; 0 picks a free one, for tests. */
   port?: number;
   print?: (line: string) => void;
+  /** How hard to try the broker at start; false skips the check, for tests. */
+  brokerCheck?: BrokerCheckOptions | false;
 }
 
 export interface AppRun {
   started: Started;
   url?: string;
+  /** Settles once the start-up broker check has logged its result. */
+  brokerCheck?: Promise<BrokerCheckResult>;
 }
+
+/**
+ * The MCP server name the app reports. Home Assistant before 2026.12 names the
+ * discovered entry, and so the tool set picked in an AI agent, after it.
+ */
+export const APP_SERVER_NAME = SERVER_TITLE;
 
 /**
  * Starts the server the way the Home Assistant app runs it: settings from the
  * app's options, the broker from the Supervisor, served on a secret path and
  * announced to Home Assistant once listening.
  */
-export async function runApp({ dataDir, supervisor, port = APP_PORT, print = console.log }: RunAppDeps): Promise<AppRun> {
+export async function runApp({
+  dataDir,
+  supervisor,
+  port = APP_PORT,
+  print = console.log,
+  brokerCheck = BROKER_CHECK,
+}: RunAppDeps): Promise<AppRun> {
   const options = await readOptions(dataDir);
   const log = createLogger(appLogLevel(options));
   if (!supervisor) log.warn("not running under the Home Assistant Supervisor: no broker lookup and no discovery");
@@ -312,7 +388,7 @@ export async function runApp({ dataDir, supervisor, port = APP_PORT, print = con
   }
   Object.assign(process.env, env);
 
-  const started = await start();
+  const started = await start({ serverName: APP_SERVER_NAME });
   const bound = started.http?.port ?? port;
 
   let hostname: string | undefined;
@@ -346,5 +422,8 @@ export async function runApp({ dataDir, supervisor, port = APP_PORT, print = con
   for (const line of banner({ path: secret.path, port: bound, hostname, hostPort, announced: url !== undefined, tokenRequired: Boolean(token) })) {
     print(line);
   }
-  return { started, url };
+  const check = brokerCheck
+    ? checkBroker(started.client, started.config.mqttUrl, started.config.baseTopic, log, brokerCheck)
+    : undefined;
+  return { started, url, brokerCheck: check };
 }

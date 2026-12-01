@@ -4,18 +4,29 @@ import type { Logger } from "./config.js";
 import { render, toolErrorText } from "./render.js";
 import type { ToolContext, ToolDef } from "./tools.js";
 
+export const SERVER_NAME = "zigbee2mqtt-mcp";
+export const SERVER_TITLE = "Zigbee2MQTT MCP";
+
 /**
  * Builds an MCP server over the given tools. A server binds to one transport,
  * so stdio builds one for the process and HTTP builds one per request; they
  * all share the context, and with it the single MQTT client.
  */
-export function createServer(ctx: ToolContext, tools: ToolDef[], log: Logger, version: string): Server {
+export function createServer(
+  ctx: ToolContext,
+  tools: ToolDef[],
+  log: Logger,
+  version: string,
+  name: string = SERVER_NAME,
+): Server {
   const { config, configError } = ctx;
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
   const server = new Server(
-    // Clients that show a display name, Home Assistant among them, use the title.
-    { name: "zigbee2mqtt-mcp", title: "Zigbee2MQTT MCP", version },
+    // Clients that show a display name use the title. Home Assistant before
+    // 2026.12 shows only the name, so the Home Assistant app passes the title
+    // as its name too.
+    { name, title: SERVER_TITLE, version },
     { capabilities: { tools: {} } },
   );
 

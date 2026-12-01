@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { createLogger, type Logger } from "../../src/config.js";
 import {
   APP_PORT,
+  APP_SERVER_NAME,
   NO_BROKER,
   SECRET_PATH_FILE,
   appEnv,
   banner,
+  checkBroker,
   discoveryMessage,
   extraEnv,
   readOptions,
@@ -26,9 +28,19 @@ const MOSQUITTO = { host: "core-mosquitto", port: 1883, ssl: false, protocol: "3
 const BROKER: Broker = { url: "mqtt://core-mosquitto:1883", username: "addons", password: "pw", source: "service" };
 const LIST = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
-function recorder(): Logger & { warnings: string[] } {
+function recorder(): Logger & { warnings: string[]; errors: string[]; infos: string[] } {
   const warnings: string[] = [];
-  return { ...createLogger("silent"), warn: (...args: unknown[]) => void warnings.push(args.join(" ")), warnings };
+  const errors: string[] = [];
+  const infos: string[] = [];
+  return {
+    ...createLogger("silent"),
+    warn: (...args: unknown[]) => void warnings.push(args.join(" ")),
+    error: (...args: unknown[]) => void errors.push(args.join(" ")),
+    info: (...args: unknown[]) => void infos.push(args.join(" ")),
+    warnings,
+    errors,
+    infos,
+  };
 }
 
 let dir: string;
@@ -199,6 +211,13 @@ describe("discovery and banner", () => {
     assert.deepEqual(discoveryMessage("h", 1, "/p", "tok").config, { url: "http://h:1/p", token: "tok" });
   });
 
+  it("lists the network URL before the app URL, as DOCS.md shows", () => {
+    const lines = banner({ path: "/p", port: 9584, hostname: "h", hostPort: 9584, announced: true, tokenRequired: false });
+    const network = lines.findIndex((line) => line.startsWith("From your network:"));
+    const app = lines.findIndex((line) => line.startsWith("App URL"));
+    assert.ok(network >= 0 && app > network);
+  });
+
   it("says when the port is not published and when a token is required", () => {
     const text = banner({ path: "/p", port: 9584, hostname: "h", hostPort: null, announced: false, tokenRequired: true }).join("\n");
     assert.match(text, /not announced/);
@@ -222,6 +241,48 @@ async function toolNames(response: Response): Promise<string[]> {
   return (JSON.parse(data || text) as { result: { tools: { name: string }[] } }).result.tools.map((tool) => tool.name);
 }
 
+describe("broker check", () => {
+  const BRIDGE = {
+    info: { version: "2.6.3" },
+    devices: [{ type: "Coordinator" }, { type: "Router" }, { type: "EndDevice" }],
+  };
+
+  it("logs the broker, the Zigbee2MQTT version and the device count once connected", async () => {
+    const log = recorder();
+    const result = await checkBroker({ snapshot: async () => BRIDGE }, "mqtt://addons:pw@core-mosquitto:1883", "zigbee2mqtt", log);
+    assert.equal(result.ok, true);
+    assert.equal(log.infos[0], result.message);
+    assert.match(result.message, /connected to mqtt:\/\/[^ ]*core-mosquitto:1883; Zigbee2MQTT 2\.6\.3 answers under 'zigbee2mqtt' with 2 devices\.$/);
+    assert.ok(!result.message.includes("pw"));
+  });
+
+  it("tries again before giving up, for a broker that starts later", async () => {
+    let calls = 0;
+    const probe = { snapshot: async () => (++calls < 3 ? Promise.reject(new Error("connect ECONNREFUSED")) : BRIDGE) };
+    const log = recorder();
+    const result = await checkBroker(probe, "mqtt://b:1883", "zigbee2mqtt", log, { attempts: 3, delayMs: 0 });
+    assert.equal(result.ok, true);
+    assert.equal(calls, 3);
+    assert.deepEqual(log.errors, []);
+  });
+
+  it("logs one clear error with the reason when the broker never works", async () => {
+    let calls = 0;
+    const probe = {
+      snapshot: async () => {
+        calls++;
+        throw new Error("MQTT connection to mqtt://b:1883 failed: Connection refused: Not authorized");
+      },
+    };
+    const log = recorder();
+    const result = await checkBroker(probe, "mqtt://b:1883", "zigbee2mqtt", log, { attempts: 2, delayMs: 0 });
+    assert.equal(result.ok, false);
+    assert.equal(calls, 2);
+    assert.deepEqual(log.errors, [result.message]);
+    assert.match(result.message, /^MQTT broker: not working: .*Not authorized\. Tools fail until this is fixed\. Check mqtt_url/);
+  });
+});
+
 describe("runApp", () => {
   it("starts on the broker Home Assistant provides and announces a URL that serves the tools", async () => {
     const socketPath = join(dir, "supervisor.sock");
@@ -231,7 +292,7 @@ describe("runApp", () => {
     );
     await writeOptions({ base_topic: "zigbee2mqtt", write_mode: "off", log_level: "silent", env_vars: [] });
     const printed: string[] = [];
-    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ socketPath }), port: 0, print: (line) => printed.push(line) });
+    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ socketPath }), port: 0, print: (line) => printed.push(line), brokerCheck: false });
 
     const secret = (await readFile(join(dir, SECRET_PATH_FILE), "utf8")).trim();
     const port = run.started.http!.port;
@@ -255,7 +316,7 @@ describe("runApp", () => {
   it("over TCP sends the Supervisor token, and announces and requires the app's own token", async () => {
     fake = await fakeSupervisor({ token: "sup", mqtt: MOSQUITTO, info: { hostname: "127.0.0.1" } });
     await writeOptions({ write_mode: "off", log_level: "silent", http_auth_token: "app-token", secret_path: "/private_fixed-path-for-tests" });
-    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ baseUrl: fake.url, token: "sup" }), port: 0, print: () => {} });
+    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ baseUrl: fake.url, token: "sup" }), port: 0, print: () => {}, brokerCheck: false });
 
     assert.ok(fake.requests.every((request) => request.authorization === "Bearer sup"));
     const discovery = fake.requests.find((request) => request.path === "/discovery");
@@ -268,11 +329,41 @@ describe("runApp", () => {
     fake = await fakeSupervisor({ mqtt: MOSQUITTO, info: { hostname: "127.0.0.1" }, discoveryStatus: 403 });
     await writeOptions({ write_mode: "off", log_level: "silent" });
     const printed: string[] = [];
-    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ baseUrl: fake.url, token: "t" }), port: 0, print: (line) => printed.push(line) });
+    run = await runApp({ dataDir: dir, supervisor: createSupervisor({ baseUrl: fake.url, token: "t" }), port: 0, print: (line) => printed.push(line), brokerCheck: false });
     assert.equal(run.url, undefined);
     assert.match(printed.join("\n"), /not announced/);
     const secret = (await readFile(join(dir, SECRET_PATH_FILE), "utf8")).trim();
     assert.equal((await postList(`http://127.0.0.1:${run.started.http!.port}${secret}`)).status, 200);
+  });
+
+  it("names the server for Home Assistant and reports a broker it cannot reach", async () => {
+    fake = await fakeSupervisor({ info: { hostname: "127.0.0.1" } });
+    await writeOptions({ mqtt_url: "mqtt://127.0.0.1:1", write_mode: "off", log_level: "silent" });
+    run = await runApp({
+      dataDir: dir,
+      supervisor: createSupervisor({ baseUrl: fake.url, token: "t" }),
+      port: 0,
+      print: () => {},
+      brokerCheck: { attempts: 1, delayMs: 0 },
+    });
+    const response = await fetch(run.url!, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+      }),
+    });
+    const text = await response.text();
+    const body = JSON.parse(text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("") || text);
+    assert.equal(body.result.serverInfo.name, APP_SERVER_NAME);
+    assert.equal(APP_SERVER_NAME, "Zigbee2MQTT MCP");
+
+    const result = await run.brokerCheck!;
+    assert.equal(result.ok, false);
+    assert.match(result.message, /^MQTT broker: not working: .*127\.0\.0\.1:1/);
   });
 
   it("refuses to start without a broker", async () => {
