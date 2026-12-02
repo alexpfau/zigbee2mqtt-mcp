@@ -84,8 +84,11 @@ Good to know:
 - **30 seconds per tool call.** Home Assistant stops waiting for a tool after
   30 seconds. Installing firmware updates takes longer: Zigbee2MQTT finishes
   the job, but Assist reports a timeout. Use a desktop MCP client for that.
-  Interviewing, configuring or binding a device that answers slowly can also
-  take longer. Two tools stop after about 20 seconds and say how to continue:
+  Other tools that wait for Zigbee2MQTT can also run past the limit when it or
+  a device answers slowly: checking the coordinator
+  (`z2m_coordinator_check`), interviewing, configuring, binding or removing a
+  device, Touchlink, and changing bridge options. Two tools stop after about
+  20 seconds and say how to continue:
   - Checking for updates (`z2m_check_updates`) answers with the devices it
     has checked, and Assist calls it again for the rest. A device that has
     not answered by then is listed; Zigbee2MQTT keeps checking it, and the

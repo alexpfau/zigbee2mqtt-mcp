@@ -321,6 +321,15 @@ describe("Z2MClient.request with a deadline", () => {
     assert.equal(state.done, true, "waited past the deadline for an answer");
     assert.ok(state.error instanceof RequestTimeoutError, String(state.error));
   });
+
+  it("sends a request without a deadline as before, even with a zero timeout", async () => {
+    const { broker, client } = await setup();
+    const state = track(client.request("health_check", {}, 0));
+    await flush();
+    await advance(25);
+    assert.equal(broker.connections[0]!.published.length, 1, "the request was not sent");
+    assert.ok(state.error instanceof RequestTimeoutError, String(state.error));
+  });
 });
 
 describe("two servers on one broker", () => {

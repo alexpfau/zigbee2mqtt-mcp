@@ -511,7 +511,7 @@ const MUTANTS = [
     name: "update check waits for a reconnect past its cutoff",
     file: "src/tools.ts",
     from: "await beforeDeadline(startBy, () => ctx.client.connect(), () => new NotSentError(outOfTime));",
-    to: "await ctx.client.connect();",
+    to: "if (Date.now() >= startBy) throw new NotSentError(outOfTime);\n          await ctx.client.connect();",
   },
   {
     name: "update check starts a device with seconds to spare",

@@ -558,7 +558,7 @@ export class Z2MClient {
     if (!client) throw new Error("MQTT client is not connected");
 
     const timeout = Math.min(timeoutMs ?? this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
-    if (timeout <= 0) throw this.notSent(subTopic);
+    if (deadline !== undefined && timeout <= 0) throw this.notSent(subTopic);
     const transaction = `${this.transactionPrefix}${++this.transactionCounter}`;
     const key = waiterKey(subTopic, transaction);
     const revisionBefore = this.bridgeRevision;
