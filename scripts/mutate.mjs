@@ -790,6 +790,18 @@ const MUTANTS = [
     to: "anyHost && !config.httpAllowedHosts",
   },
   {
+    name: "the app listens on IPv4 only again",
+    file: "src/ha/app.ts",
+    from: 'Z2M_HTTP_HOST: "::",',
+    to: 'Z2M_HTTP_HOST: "0.0.0.0",',
+  },
+  {
+    name: "a :: bind without IPv6 fails instead of falling back to IPv4",
+    file: "src/http.ts",
+    from: 'if (config.httpHost !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;',
+    to: "throw error;",
+  },
+  {
     name: "anyHost skips JSON body parsing",
     file: "src/http.ts",
     from: "express().use(express.json())",
