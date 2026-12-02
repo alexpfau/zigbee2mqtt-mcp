@@ -284,6 +284,13 @@ image to `ghcr.io/alexpfau/zigbee2mqtt-mcp-ha-app`, then creates the GitHub
 release. A Home Assistant app installs the image named by the `version` in
 `config.yaml` on the default branch, so push the tag no later than the commit.
 
+Publishing runs only from a `v*` tag. The publishing jobs use the `release`
+deployment environment, which accepts nothing but `v*` tags, and the npm
+trusted publisher accepts tokens only from that environment. Each job also
+checks that it runs on the commit the version's tag names. To finish a release
+that failed partway, use **Re-run failed jobs** on its run: npm and the app
+image skip a version they already have, but the MCP Registry step does not.
+
 ## Safety
 
 This server can remove devices from your network and flash firmware. Both are irreversible and OTA failures can brick hardware. Those tools live in the `full` tier, which is **not** enabled by default — you must opt in with `Z2M_WRITE_MODE=full`. Broker credentials are read from the environment and never logged.
