@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - `z2m_connection_status` no longer calls the broker unreachable when it
   refused the login. It reports the broker as reachable, sets the new
