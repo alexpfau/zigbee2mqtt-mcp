@@ -81,7 +81,7 @@ export async function start({ serverName, anyHost }: StartOptions = {}): Promise
 
   if (config.transport === "http") {
     http = await startHttp(config, () => createServer(ctx, tools, log, version, serverName), log, { anyHost });
-    const host = config.httpHost.includes(":") ? `[${config.httpHost}]` : config.httpHost;
+    const host = http.host.includes(":") ? `[${http.host}]` : http.host;
     log.info(`ready on http://${host}:${http.port}${config.httpPath}`);
     return { config, log, client, http, shutdownSignal: stopping.signal };
   }

@@ -24,6 +24,8 @@ export function isLoopback(host: string): boolean {
 export interface HttpHandle {
   /** The bound port, which differs from the configured one when that is 0. */
   port: number;
+  /** The address listened on: the configured host, or 0.0.0.0 after falling back from `::`. */
+  host: string;
   close(): Promise<void>;
 }
 
@@ -154,15 +156,18 @@ export async function startHttp(
       started.once("listening", () => resolve(started));
       started.once("error", reject);
     });
-  const listener = await listen(config.httpHost).catch((error: NodeJS.ErrnoException) => {
+  let host = config.httpHost;
+  const listener = await listen(host).catch((error: NodeJS.ErrnoException) => {
     // `::` also takes IPv4, but only where the kernel supports IPv6.
-    if (config.httpHost !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;
+    if (host !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;
     log.warn("IPv6 is not available here, so listening on IPv4 only (0.0.0.0)");
-    return listen("0.0.0.0");
+    host = "0.0.0.0";
+    return listen(host);
   });
 
   return {
     port: (listener.address() as AddressInfo).port,
+    host,
     close: () =>
       new Promise<void>((resolve) => {
         listener.close(() => resolve());
