@@ -637,11 +637,11 @@ const readTools: ToolDef[] = [
       "supports coordinator backups, which Texas Instruments zStack and Silicon Labs EmberZNet do and " +
       "deCONZ and ZiGate do not; unsupported adapters return an error, and z2m_bridge_info reports the " +
       "expectation under capabilities.coordinator_check. Zigbee2MQTT reads a backup from the adapter for " +
-      "each check, which a busy adapter can take up to a minute over, so one check runs at a time and the " +
-      "call waits up to wait_seconds. If the answer says running, call again after ask_again_in_seconds: " +
-      "that waits for the same check, and an answer that came in between is returned with its age instead " +
-      "of starting another. Returns {missing_routers[], checked_at?, age_seconds?}; an empty list is " +
-      "healthy. Use z2m_network_map for a topology view on any adapter.",
+      "each check, which a busy adapter can take a minute or more over, so one check runs at a time, for " +
+      "up to 3 minutes, and the call waits up to wait_seconds. If the answer says running, call again after " +
+      "ask_again_in_seconds: that waits for the same check, and an answer or error that came in between is " +
+      "returned once, with its age, instead of starting another. Returns {missing_routers[], checked_at?, " +
+      "age_seconds?}; an empty list is healthy. Use z2m_network_map for a topology view on any adapter.",
     inputSchema: {
       type: "object",
       properties: {
