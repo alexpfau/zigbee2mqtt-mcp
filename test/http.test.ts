@@ -231,6 +231,7 @@ describe("HTTP exposure warning", () => {
     const auth = { Authorization: `Bearer ${TOKEN}` };
     assert.equal((await post(url, LIST, auth)).status, 200);
     assert.equal((await post(`http://[::1]:${handle!.port}/mcp`, LIST, auth)).status, 200);
+    assert.equal(handle!.host, "::");
   });
 
   it("listens on IPv4 alone, and says so, where :: fails for want of IPv6", async (t) => {
@@ -247,6 +248,8 @@ describe("HTTP exposure warning", () => {
     const url = await start({ httpHost: "::", httpAuthToken: TOKEN }, warnings);
     assert.equal((await post(url, LIST, { Authorization: `Bearer ${TOKEN}` })).status, 200);
     assert.deepEqual(warnings, ["IPv6 is not available here, so listening on IPv4 only (0.0.0.0)"]);
+    // The startup line names the address actually listened on.
+    assert.equal(handle!.host, "0.0.0.0");
   });
 
   it("treats only loopback names as local", () => {
