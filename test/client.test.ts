@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { describe, it } from "node:test";
 import type { MqttClient } from "mqtt";
 import { BrokerAuthError, RequestTimeoutError, Z2MClient, isAuthRefusal, waiterKey, type BridgeResponse } from "../src/client.js";
 import { createLogger, type Config } from "../src/config.js";
-import { config } from "./helpers.js";
+import { FakeMqtt, config } from "./helpers.js";
 
 /** No broker involved: messages are fed straight into the routing entry point. */
 function client(overrides: Partial<Config> = {}) {
@@ -323,44 +322,6 @@ describe("bridge request correlation", () => {
     assert.match(errors.join("\n"), /boom/);
   });
 });
-
-/** Stands in for mqtt.js, so a test can stop between the connection's steps. */
-class FakeMqtt extends EventEmitter {
-  connected = false;
-  completeSubscribe?: () => void;
-
-  subscribe(_topic: string, _options: unknown, callback: (error?: Error) => void) {
-    this.completeSubscribe = () => callback();
-    return this;
-  }
-
-  ended = false;
-
-  end(_force?: boolean, _options?: unknown, callback?: () => void) {
-    this.connected = false;
-    this.ended = true;
-    callback?.();
-    return this;
-  }
-
-  /** The broker accepts the connection; the subscription is still pending. */
-  accept() {
-    this.connected = true;
-    this.emit("connect");
-  }
-
-  deliver(topic: string, payload: unknown) {
-    this.emit("message", topic, Buffer.from(JSON.stringify(payload)));
-  }
-
-  readonly published: { topic: string; payload: string }[] = [];
-
-  publish(topic: string, payload: string, _options: unknown, callback?: (error?: Error) => void) {
-    this.published.push({ topic, payload });
-    callback?.();
-    return this;
-  }
-}
 
 /** mqtt.js's error for a CONNACK refusal: the message plus the return or reason code. */
 const refusal = (code: number, text = "Not authorized") => Object.assign(new Error(`Connection refused: ${text}`), { code });

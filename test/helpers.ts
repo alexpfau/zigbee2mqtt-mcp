@@ -1,5 +1,111 @@
+import { EventEmitter } from "node:events";
+import type { MqttClient } from "mqtt";
 import type { Config } from "../src/config.js";
 import type { Device, RawDevice } from "../src/devices.js";
+
+/**
+ * Stands in for mqtt.js, so a test can stop between the connection's steps.
+ * On a FakeBroker it runs by itself instead: subscribing completes at once,
+ * and what it publishes reaches every connection on the broker.
+ */
+export class FakeMqtt extends EventEmitter {
+  connected = false;
+  completeSubscribe?: () => void;
+  private subscribed = false;
+
+  constructor(private readonly broker?: FakeBroker) {
+    super();
+  }
+
+  subscribe(_topic: string, _options: unknown, callback: (error?: Error) => void) {
+    this.completeSubscribe = () => {
+      this.subscribed = true;
+      callback();
+      for (const [topic, payload] of this.broker?.retained ?? []) this.deliver(topic, payload);
+    };
+    if (this.broker) this.completeSubscribe();
+    return this;
+  }
+
+  ended = false;
+
+  end(_force?: boolean, _options?: unknown, callback?: () => void) {
+    this.connected = false;
+    this.ended = true;
+    callback?.();
+    return this;
+  }
+
+  /** The broker accepts the connection; the subscription is still pending. */
+  accept() {
+    this.connected = true;
+    this.emit("connect");
+  }
+
+  /** The connection drops, and mqtt.js starts reconnecting. */
+  drop() {
+    this.connected = false;
+    this.emit("close");
+  }
+
+  /** mqtt.js got the connection back. */
+  restore() {
+    this.connected = true;
+    this.emit("connect");
+  }
+
+  deliver(topic: string, payload: unknown) {
+    this.emit("message", topic, Buffer.from(JSON.stringify(payload)));
+  }
+
+  readonly published: { topic: string; payload: string }[] = [];
+
+  publish(topic: string, payload: string, _options: unknown, callback?: (error?: Error) => void) {
+    this.published.push({ topic, payload });
+    callback?.();
+    this.broker?.publish(topic, JSON.parse(payload));
+    return this;
+  }
+
+  /** Whether the broker passes messages to this connection. */
+  get receiving(): boolean {
+    return this.connected && this.subscribed;
+  }
+}
+
+/**
+ * A broker in memory for real Z2MClients. Every message reaches every
+ * connection, the sender's included, as for a client subscribed to its whole
+ * base topic; retained ones also reach each new subscription. Connections are
+ * accepted at once unless `hold` is set.
+ */
+export class FakeBroker {
+  readonly connections: FakeMqtt[] = [];
+  readonly retained = new Map<string, unknown>();
+  hold = false;
+  /** Sees every message, as Zigbee2MQTT does. */
+  onMessage?: (topic: string, payload: any) => void;
+
+  readonly dial = (): MqttClient => {
+    const fake = new FakeMqtt(this);
+    this.connections.push(fake);
+    // Deferred: the client attaches its listeners after dialing.
+    if (!this.hold) queueMicrotask(() => fake.accept());
+    return fake as unknown as MqttClient;
+  };
+
+  /** Accepts the connections held back by `hold`. */
+  release() {
+    this.hold = false;
+    for (const fake of this.connections) if (!fake.connected && !fake.ended) fake.accept();
+  }
+
+  publish(topic: string, payload: unknown, { retain = false } = {}) {
+    if (retain) this.retained.set(topic, payload);
+    this.onMessage?.(topic, payload);
+    for (const fake of this.connections) if (fake.receiving) fake.deliver(topic, payload);
+  }
+}
 
 export function config(overrides: Partial<Config> = {}): Config {
   return {

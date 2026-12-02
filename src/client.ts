@@ -76,6 +76,36 @@ export class RequestTimeoutError extends Error {
 }
 
 /**
+ * A request's deadline passed while the connection was still being set up, so
+ * nothing was sent and Zigbee2MQTT never saw the request. The connection
+ * attempt carries on for later calls.
+ */
+export class NotSentError extends Error {
+  readonly name = "NotSentError";
+}
+
+/**
+ * Waits for `start()` until `deadline`, a Date.now() time, then rejects with
+ * `expired()`. Past the deadline, `start` is not called at all. The work it
+ * started carries on, and its later failure is handled rather than unhandled.
+ */
+export async function beforeDeadline<T>(deadline: number, start: () => Promise<T>, expired: () => Error): Promise<T> {
+  const left = deadline - Date.now();
+  if (left <= 0) throw expired();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      start(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(expired()), left);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * CONNACK codes that refuse the login: 4 and 5 in MQTT 3.1.1 (bad username or
  * password, not authorized), 0x86 and 0x87 in MQTT 5.
  */
@@ -505,17 +535,24 @@ export class Z2MClient {
   /**
    * Publish to bridge/request/<subTopic> and await the matching
    * bridge/response/<subTopic>, correlated via the `transaction` property.
+   *
+   * With a `deadline` (a Date.now() time), nothing waits past it: a connection
+   * still being set up then fails with a NotSentError, and the answer is
+   * awaited for `timeoutMs` or until the deadline, whichever comes first.
    */
   async request<T = unknown>(
     subTopic: string,
     payload: Record<string, unknown> = {},
     timeoutMs?: number,
+    deadline?: number,
   ): Promise<T> {
-    await this.connect();
+    if (deadline === undefined) await this.connect();
+    else await beforeDeadline(deadline, () => this.connect(), () => this.notSent(subTopic));
     const client = this.client;
     if (!client) throw new Error("MQTT client is not connected");
 
-    const timeout = timeoutMs ?? this.config.requestTimeoutMs;
+    const timeout = Math.min(timeoutMs ?? this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
+    if (timeout <= 0) throw this.notSent(subTopic);
     const transaction = `mcp-${++this.transactionCounter}`;
     const key = waiterKey(subTopic, transaction);
     const revisionBefore = this.bridgeRevision;
@@ -561,6 +598,12 @@ export class Z2MClient {
       await this.awaitBridgeRefresh(revisionBefore);
     }
     return result;
+  }
+
+  private notSent(subTopic: string): NotSentError {
+    return new NotSentError(
+      `Ran out of time connecting to ${this.safeUrl} before sending bridge/request/${subTopic}; nothing was sent.`,
+    );
   }
 
   private async awaitBridgeRefresh(since: number, timeoutMs = 2_000): Promise<void> {
