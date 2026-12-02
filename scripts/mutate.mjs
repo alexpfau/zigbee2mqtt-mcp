@@ -1117,20 +1117,14 @@ const MUTANTS = [
   {
     name: "coordinator check joins a running check without connecting",
     file: "src/coordinator.ts",
-    from: "    await this.connect(deadline, limit);\n    if (!this.running) {\n",
-    to: "    if (!this.running) {\n      await this.connect(deadline, limit);\n",
+    from: "    await this.connect(deadline, limit);\n",
+    to: "    if (!run) await this.connect(deadline, limit);\n",
   },
   {
     name: "coordinator check asks the adapter again while one runs",
     file: "src/coordinator.ts",
-    from: "    if (!this.running) {\n      // An outcome",
-    to: "    if (true) {\n      // An outcome",
-  },
-  {
-    name: "coordinator check ignores an answer that came in while it connected",
-    file: "src/coordinator.ts",
-    from: "      if (late) return late;\n",
-    to: "",
+    from: "run ??= this.running ?? this.start();",
+    to: "run ??= this.start();",
   },
   {
     name: "coordinator checker made fresh for every call",
@@ -1159,8 +1153,26 @@ const MUTANTS = [
   {
     name: "coordinator outcome kept though a call returned it",
     file: "src/coordinator.ts",
-    from: "if (run.waiting === 0) this.kept",
-    to: "if (run.waiting >= 0) this.kept",
+    from: "    if (outcome && this.kept?.outcome === outcome) this.kept = undefined;\n",
+    to: "",
+  },
+  {
+    name: "coordinator check takes the running check only after connecting",
+    file: "src/coordinator.ts",
+    from: "    let run = this.running;\n",
+    to: "    let run: Running | undefined;\n",
+  },
+  {
+    name: "late answer of a timed-out coordinator check dropped",
+    file: "src/coordinator.ts",
+    from: "if (!settled.ok && settled.error instanceof RequestTimeoutError) this.listenLate(settled.error.transaction);",
+    to: "",
+  },
+  {
+    name: "newer coordinator check keeps listening for an older answer",
+    file: "src/coordinator.ts",
+    from: "    this.stopListening?.();\n",
+    to: "",
   },
   {
     name: "coordinator check gives up after a minute again",
@@ -1177,8 +1189,8 @@ const MUTANTS = [
   {
     name: "coordinator check timeout passed through unexplained",
     file: "src/coordinator.ts",
-    from: "error instanceof RequestTimeoutError",
-    to: "error instanceof RangeError",
+    from: "    error instanceof RequestTimeoutError\n",
+    to: "    error instanceof RangeError\n",
   },
   {
     name: "registry check reads a missing version as published",
