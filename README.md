@@ -214,7 +214,8 @@ Reading the summary:
 
 - An end device's `parent` is the router that lists it as a child. A router's is its strongest link to another router or the coordinator, never one of its end devices, and `null` if it has none.
 - `orphans` are devices no router lists. A router in `scan_failed` that did not send its neighbor table leaves its children without links, so while one is there, devices without links are listed under `unconfirmed_orphans` instead.
-- `device` cuts the answer to one device and its neighbors; `scan_failed` stays whole. `links` then lists every neighbor-table row that names the device, seen from it: `neighbor_is` (`parent`, `child`, `sibling` or `unrelated`), `linkquality`, `listed_by` (whose table the row is in) and `route_count`. With `raw`, the graph keeps the same nodes and rows. If the map does not have the device while a new scan runs, the answer says so and asks you to call again. Use it to trace one device's path, and on any mesh large enough that the whole graph passes the 100,000-character limit of an answer: a 50-device mesh with routes already does.
+- `device` cuts the answer to one device and its neighbors; `scan_failed` stays whole. `links` then lists every neighbor-table row that names the device, seen from it: `neighbor_is` (`parent`, `child`, `sibling` or `unrelated`), `linkquality`, `listed_by` (whose table the row is in) and `route_count`. With `raw`, the graph keeps the same nodes and rows. If the map does not have the device while a new scan runs, the answer says so and asks you to call again. Use it to trace one device's path.
+- With routes, the raw map passes the 100,000-character limit of an answer even on a mesh of about 50 devices, so pass `device` with `raw`.
 
 ## Data availability caveats
 
