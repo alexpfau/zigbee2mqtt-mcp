@@ -1123,8 +1123,8 @@ const MUTANTS = [
   {
     name: "coordinator check asks the adapter again while one runs",
     file: "src/coordinator.ts",
-    from: "run ??= this.running ?? this.start();",
-    to: "run ??= this.start();",
+    from: "run = this.running ?? this.start();",
+    to: "run = this.start();",
   },
   {
     name: "coordinator checker made fresh for every call",
@@ -1154,6 +1154,12 @@ const MUTANTS = [
     name: "coordinator outcome kept though a call returned it",
     file: "src/coordinator.ts",
     from: "    if (outcome && this.kept?.outcome === outcome) this.kept = undefined;\n",
+    to: "",
+  },
+  {
+    name: "coordinator check ignores an answer that came in while it connected",
+    file: "src/coordinator.ts",
+    from: "      if (late) return late;\n",
     to: "",
   },
   {

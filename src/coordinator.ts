@@ -46,8 +46,13 @@ export class CoordinatorChecker {
     // Also for a call that joins: connect() is what brings back a connection
     // that stopped retrying, and the answer needs one.
     await this.connect(deadline, limit);
-    // Another call may have started one while this one waited for the connection.
-    run ??= this.running ?? this.start();
+    if (!run) {
+      // A timed-out check's late answer may have come in while this call waited for the connection.
+      const late = this.takeKept();
+      if (late) return late;
+      // Another call may have started one meanwhile.
+      run = this.running ?? this.start();
+    }
 
     let outcome = await within(run.outcome, deadline - Date.now());
     // The check's own timeout can fall due with this call's, and ends it moments later.
@@ -137,13 +142,12 @@ function failure(error: unknown, age?: number): Error {
     error instanceof RequestTimeoutError
       ? `The coordinator did not answer the check within ${CHECK_TIMEOUT_MS / 60_000} minutes, so this ` +
         "server stopped waiting. The adapter may be overloaded or failing; z2m_get_logs may show why. If it " +
-        "still answers, the next call returns that answer."
-      : error instanceof Error
-        ? error.message
-        : String(error);
+        "still answers before the next call, that call returns the answer. Otherwise calling again starts " +
+        "a new check."
+      : `${error instanceof Error ? error.message : String(error)}`.replace(/(?<![.!?])$/, ".") +
+        " Calling again starts a new check.";
   const when = age === undefined ? "" : `The coordinator check that ended ${age} seconds ago failed: `;
-  const stop = /[.!?]$/.test(reason) ? "" : ".";
-  return new Error(`${when}${reason}${stop} Calling again starts a new check.`);
+  return new Error(`${when}${reason}`);
 }
 
 /** The outcome if it settles within `ms`, else undefined. */

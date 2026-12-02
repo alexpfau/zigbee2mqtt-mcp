@@ -208,7 +208,7 @@ describe("z2m_coordinator_check time limit", () => {
     const late = await call();
     await advance(20_000);
     assert.equal(late.done, true, "waited past the check's end");
-    assert.match(String(late.error), /did not answer the check within 3 minutes.*Calling again starts a new check/);
+    assert.match(String(late.error), /did not answer the check within 3 minutes.*before the next call, that call returns the answer\. Otherwise calling again starts a new check\.$/);
   });
 
   it("keeps the timeout of a check every call stopped waiting for, then asks again", async () => {
@@ -268,6 +268,25 @@ describe("z2m_coordinator_check time limit", () => {
     assert.deepEqual(next.value.missing_routers, MISSING.missing_routers);
     assert.equal(next.value.age_seconds, 1);
     assert.equal(asked.length, 1);
+  });
+
+  it("returns a timed-out check's answer that came in while the next call connected, without asking again", async () => {
+    const { broker, asked, call } = await setup({ answers: [{ after: 185_000 }, { after: 1_000 }] });
+    await call();
+    await advance(180_000);
+    const timedOut = await call();
+    assert.match(String(timedOut.error), /did not answer the check within 3 minutes/);
+    const connection = broker.connections[0]!;
+    connection.drop();
+    await advance(3_950);
+    // The client checks for the reconnect every 100 ms, so this call sees it 75 ms after the answer is in.
+    const next = await call();
+    await advance(1_025);
+    connection.restore();
+    await advance(100);
+    assert.equal(next.done, true);
+    assert.deepEqual(next.value.missing_routers, MISSING.missing_routers);
+    assert.equal(asked.length, 1, "asked the adapter again though the late answer was in");
   });
 
   it("stops listening for a timed-out check's answer once a newer check runs", async () => {
