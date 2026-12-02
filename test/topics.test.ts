@@ -65,7 +65,7 @@ describe("classifyTopic", () => {
     });
   });
 
-  it("honours a custom base topic", () => {
+  it("honors a custom base topic", () => {
     assert.deepEqual(classifyTopic("z2m/prod", "z2m/prod/bridge/info"), {
       kind: "bridge",
       name: "info",

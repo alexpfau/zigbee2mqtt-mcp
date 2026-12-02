@@ -396,7 +396,7 @@ describe("response shaping", () => {
     assert.ok(Math.abs(reported - endsAt) < 1000, `expected ~${new Date(endsAt).toISOString()}, got ${out.permit_join_end}`);
   });
 
-  it("names the strongest neighbour as the parent in a network map", async () => {
+  it("names the strongest neighbor as the parent in a network map", async () => {
     const response = {
       value: {
         nodes: [
@@ -412,7 +412,7 @@ describe("response shaping", () => {
     };
     const { result } = await callWith(byName("z2m_network_map"), {}, response);
     const leaf = result.nodes.find((n: any) => n.friendly_name === "Leaf");
-    assert.equal(leaf.parent, "Near Router", "the weakest neighbour was reported as the parent");
+    assert.equal(leaf.parent, "Near Router", "the weakest neighbor was reported as the parent");
     assert.equal(leaf.linkquality, 180);
     assert.equal(result.total_nodes, 3);
     assert.equal(result.truncated, undefined, "nothing was capped, so no notice belongs here");
