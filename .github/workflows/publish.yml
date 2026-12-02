@@ -25,6 +25,12 @@ on:
 permissions:
   contents: read
 
+# Runs for the same tag take turns, so two cannot both find a version missing
+# and both publish it.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
