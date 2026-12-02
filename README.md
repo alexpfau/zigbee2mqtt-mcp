@@ -287,9 +287,10 @@ release. A Home Assistant app installs the image named by the `version` in
 Publishing runs only from a `v*` tag. The publishing jobs use the `release`
 deployment environment, which accepts nothing but `v*` tags, and the npm
 trusted publisher accepts tokens only from that environment. Each job also
-checks that it runs on the commit the version's tag names. To finish a release
-that failed partway, use **Re-run failed jobs** on its run: npm and the app
-image skip a version they already have, but the MCP Registry step does not.
+checks that it runs on the commit the version's tag names. npm, the MCP
+Registry, the app image and the GitHub release each skip a version they already
+have, so to finish a release that failed partway, use **Re-run failed jobs** on
+its run, or run the workflow again from the tag.
 
 ## Safety
 

@@ -12,7 +12,9 @@ name: Publish
 # repository settings, stops a branch whose copy of this file lacks the guard
 # below. npm also refuses OIDC tokens from outside the environment, so even an
 # edited copy cannot publish there; the MCP Registry and ghcr.io cannot check
-# the environment. To finish a failed release, re-run its failed jobs.
+# the environment. Every target skips a version it already has, so a failed
+# release finishes by re-running its failed jobs or dispatching again from the
+# tag.
 
 on:
   push:
@@ -77,7 +79,16 @@ jobs:
             npm publish
           fi
 
+      # The registry refuses a version twice; skip one an earlier run published.
+      - name: Check whether the MCP Registry has this version
+        id: registry
+        run: |
+          scripts/registry-has-version.sh \
+            "$(node -p "require('./server.json').name")" \
+            "$(node -p "require('./package.json').version")"
+
       - name: Publish to the MCP Registry
+        if: steps.registry.outputs.exists != 'true'
         env:
           # Pinned by version and digest: this binary runs in a job that can mint
           # OIDC tokens, so 'latest' would be an unreviewed dependency.
@@ -204,8 +215,4 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+        run: scripts/github-release.sh "$GITHUB_REF_NAME"
