@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import mqtt, { type IClientOptions, type MqttClient } from "mqtt";
 import type { Config, Logger } from "./config.js";
 import { redactUrl, scrubSecrets } from "./redact.js";
@@ -170,6 +171,11 @@ const NON_MUTATING = new Set([
 export class Z2MClient {
   private client: MqttClient | null = null;
   private connectPromise: Promise<void> | null = null;
+  /**
+   * Random per client, so per process: every server on the broker sees every
+   * response, and must not take another server's for an answer to its own.
+   */
+  private readonly transactionPrefix = `mcp-${randomBytes(8).toString("hex")}-`;
   private transactionCounter = 0;
   private lastMessageAt = 0;
   private bridgeRevision = 0;
@@ -553,7 +559,7 @@ export class Z2MClient {
 
     const timeout = Math.min(timeoutMs ?? this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
     if (timeout <= 0) throw this.notSent(subTopic);
-    const transaction = `mcp-${++this.transactionCounter}`;
+    const transaction = `${this.transactionPrefix}${++this.transactionCounter}`;
     const key = waiterKey(subTopic, transaction);
     const revisionBefore = this.bridgeRevision;
 

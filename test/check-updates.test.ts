@@ -75,23 +75,27 @@ async function setup({
     }, answer.after);
   };
 
-  // The connection timeout is longer than any call's limit, so only the
-  // limit can end a wait for the connection.
-  const client = new Z2MClient(config({ connectTimeoutMs: 60_000 }), createLogger("silent"), { dial: broker.dial });
-  if (!hold) {
-    const connecting = client.connect();
-    await advance(300);
-    await connecting;
-  } else {
-    broker.hold = true;
-  }
-  /** Starts a call and lets it run until it waits on the clock. */
-  const call = async (args: Record<string, unknown> = {}) => {
-    const state = track(checkUpdates.handler(args, { client, config: config() }) as Promise<any>);
-    await flush();
-    return state;
+  /** A server on this broker. */
+  const server = async (connect: boolean) => {
+    // The connection timeout is longer than any call's limit, so only the
+    // limit can end a wait for the connection.
+    const client = new Z2MClient(config({ connectTimeoutMs: 60_000 }), createLogger("silent"), { dial: broker.dial });
+    if (connect) {
+      const connecting = client.connect();
+      await advance(300);
+      await connecting;
+    }
+    /** Starts a call and lets it run until it waits on the clock. */
+    const call = async (args: Record<string, unknown> = {}) => {
+      const state = track(checkUpdates.handler(args, { client, config: config() }) as Promise<any>);
+      await flush();
+      return state;
+    };
+    return { client, call };
   };
-  return { broker, client, asked, call };
+  broker.hold = hold;
+  const { client, call } = await server(!hold);
+  return { broker, client, asked, call, otherServer: () => server(true) };
 }
 
 beforeEach(() => mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 }));
@@ -313,5 +317,50 @@ describe("Z2MClient.request with a deadline", () => {
     await advance(5_000);
     assert.equal(state.done, true, "waited past the deadline for an answer");
     assert.ok(state.error instanceof RequestTimeoutError, String(state.error));
+  });
+});
+
+describe("two servers on one broker", () => {
+  it("never take each other's answers, though both see every response", async () => {
+    const { broker, client, otherServer } = await setup();
+    const other = await otherServer();
+    // Nothing answers a health check here; the test does.
+    const mine = track(client.request("health_check"));
+    const theirs = track(other.client.request("health_check"));
+    await flush();
+    const sent = (index: number) =>
+      JSON.parse(broker.connections[index]!.published.at(-1)!.payload) as { transaction: string };
+    const [a, b] = [sent(0).transaction, sent(1).transaction];
+    assert.notEqual(a, b, "both servers sent the same transaction");
+
+    broker.publish("zigbee2mqtt/bridge/response/health_check", { status: "ok", data: { for: "a" }, transaction: a });
+    await flush();
+    assert.deepEqual(mine.value, { for: "a" });
+    assert.equal(theirs.done, false, "the other server took this server's answer");
+
+    broker.publish("zigbee2mqtt/bridge/response/health_check", { status: "ok", data: { for: "b" }, transaction: b });
+    await flush();
+    assert.deepEqual(theirs.value, { for: "b" });
+  });
+
+  it("do not take a late answer to a check that ran out of time for their own", async () => {
+    const { asked, call, otherServer } = await setup({
+      answers: { R1: { after: 25_000 }, R2: { after: 10_000 }, R3: { after: 10_000 } },
+    });
+    const other = await otherServer();
+    const cut = await call({ device: "R1" });
+    await advance(20_000);
+    assert.match(cut.value.results[0].error, /20-second limit/);
+
+    // R1's late answer arrives 5 s into both of these checks.
+    const next = await call({ device: "R2" });
+    const theirs = await other.call({ device: "R3" });
+    await advance(5_100);
+    assert.equal(asked.length, 3);
+    assert.equal(next.done, false, "a late answer satisfied this server's next check");
+    assert.equal(theirs.done, false, "a late answer satisfied the other server's check");
+    await advance(4_900);
+    assert.deepEqual(next.value.results, [{ device: "R2", id: "R2", update_available: false }]);
+    assert.deepEqual(theirs.value.results, [{ device: "R3", id: "R3", update_available: false }]);
   });
 });

@@ -562,6 +562,12 @@ const MUTANTS = [
     to: '            "",\n          ),',
   },
   {
+    name: "transactions lose their random part, so servers on one broker share them",
+    file: "src/client.ts",
+    from: 'private readonly transactionPrefix = `mcp-${randomBytes(8).toString("hex")}-`;',
+    to: "private readonly transactionPrefix = `mcp-`;",
+  },
+  {
     name: "client trusts 'connected' while a connect is still in flight",
     file: "src/client.ts",
     from: "if (this.connectPromise) return this.connectPromise;\n    if (this.client?.connected) return;",
