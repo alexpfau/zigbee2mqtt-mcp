@@ -81,9 +81,12 @@ async function setup({
     // limit can end a wait for the connection.
     const client = new Z2MClient(config({ connectTimeoutMs: 60_000 }), createLogger("silent"), { dial: broker.dial });
     if (connect) {
-      const connecting = client.connect();
+      // Tracked, not awaited: on the mocked clock a connection that never
+      // completes would leave the test waiting forever instead of failing.
+      const connecting = track(client.connect());
       await advance(300);
-      await connecting;
+      if (!connecting.done) throw new Error("the client did not connect");
+      if ("error" in connecting) throw connecting.error;
     }
     /** Starts a call and lets it run until it waits on the clock. */
     const call = async (args: Record<string, unknown> = {}) => {
