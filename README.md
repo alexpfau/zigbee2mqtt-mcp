@@ -20,7 +20,7 @@ If you already run Home Assistant, your Zigbee devices are exposed there and an 
 
 - **No database.** Zigbee2MQTT publishes its bridge topics as retained messages, so a fresh subscription yields a complete picture in a few hundred milliseconds. The server keeps only the latest payload per topic in memory.
 - **No daemon by default.** Over stdio it starts and dies with the MCP session. The optional [HTTP transport](#http-transport) runs it as a long-lived server instead.
-- **Correlated requests.** Every `bridge/request/*` carries a `transaction` id and is matched to its `bridge/response/*`, so concurrent calls cannot cross wires.
+- **Correlated requests.** Every `bridge/request/*` carries a `transaction` id and is matched to its `bridge/response/*`, so concurrent calls cannot cross wires. The id starts with a random part per server process, so two servers on one broker, such as the Home Assistant app and a desktop client's own server, cannot take each other's answers either.
 - **Tiered writes.** Destructive operations are gated behind a write mode *and* an explicit `confirm` argument.
 
 ## Install
