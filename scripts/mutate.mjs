@@ -525,6 +525,30 @@ const MUTANTS = [
     from: "affected_devices: new Set(Object.values(nonEmpty).flatMap((list) => list.map((issue) => issue.ieee_address))).size,",
     to: "affected_devices: Object.values(nonEmpty).flatMap((list) => list.map((issue) => issue.ieee_address)).length,",
   },
+  {
+    name: "registry check reads a missing version as published",
+    file: "scripts/registry-has-version.sh",
+    from: "  200)\n",
+    to: "  200|404)\n",
+  },
+  {
+    name: "registry check reads a registry error as a missing version",
+    file: "scripts/registry-has-version.sh",
+    from: "  404)\n",
+    to: "  *)\n",
+  },
+  {
+    name: "release step creates a release it cannot see",
+    file: "scripts/github-release.sh",
+    from: "if ! grep -qi 'release not found' <<<\"$out\"; then",
+    to: "if false; then",
+  },
+  {
+    name: "release step creates a release that already exists",
+    file: "scripts/github-release.sh",
+    from: "  exit 0\nfi",
+    to: "  :\nfi",
+  },
 ];
 
 const filter = process.argv[2];
