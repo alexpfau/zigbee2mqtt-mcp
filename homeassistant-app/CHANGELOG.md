@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.9.1
+
+- Clients that reach the app over IPv6 are no longer reset. On Home
+  Assistant's network, Docker passes IPv6 connections to the published port
+  on to the app's IPv6 address, and the app listened on IPv4 only. It now
+  listens on both, and on IPv4 only where the host has no IPv6. This affected
+  URLs with `homeassistant.local`, which Macs and Windows often resolve to an
+  IPv6 address first.
+- `z2m_check_updates` stays within Home Assistant's 30 seconds. A call stops
+  after 20 seconds (`wait_seconds`) with the devices it has checked, and says
+  how to continue with the rest. A device that has not answered by then is
+  listed and not asked again; Zigbee2MQTT keeps checking it, and the answer
+  shows up on the device later.
+- `z2m_network_map`:
+  - A router's parent is its strongest link to another router or the
+    coordinator. Before, it could be one of its own end devices.
+  - While routers are in `scan_failed`, devices without links are listed
+    under the new `unconfirmed_orphans`, because they may belong to a router
+    that did not answer. `orphans` lists only the devices no router lists.
+  - The new `device` option returns one device, its neighbors and its links,
+    which traces one device's path and keeps a large map within one answer.
+  - A scan that runs past its estimate says so and asks you to check back
+    less often. On a large mesh the scan may now take up to 30 minutes before
+    the server gives up on it, since every router that does not answer costs
+    Zigbee2MQTT about half a minute.
+- `z2m_coordinator_check` stays within Home Assistant's 30 seconds too. A
+  call waits up to 20 seconds (`wait_seconds`); if the coordinator has not
+  answered by then, it says the check is still running and when to ask again.
+  Only one check runs at a time, since each one reads a backup from the
+  adapter, and an answer that comes in later is returned by the next call.
+- Two servers on one broker, such as the app and a desktop client's own
+  server, can no longer take each other's answers from Zigbee2MQTT.
+
 ## 0.9.0
 
 - `z2m_network_map` no longer times out in Assist and other MCP clients on a
