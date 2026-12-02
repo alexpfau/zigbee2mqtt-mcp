@@ -326,8 +326,8 @@ no links in the map, so they're listed under `unconfirmed_orphans` rather than
 they keep failing.
 
 To follow one device's path, ask for that device: the map's `device` option
-returns only the device, its neighbors and its links. The whole map of a
-larger mesh, especially with routes, is more than one answer can hold.
+returns only the device, its neighbors and its links. With routes, the whole
+raw map is more than one answer can hold even on a mesh of about 50 devices.
 
 ### I lost the URL
 
