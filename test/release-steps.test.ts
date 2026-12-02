@@ -132,7 +132,10 @@ describe("scripts/wait-for-npm.sh", () => {
   });
 
   it("gives up at the deadline and says how to finish the release", async () => {
-    const res = await wait(1, 404);
+    // The script counts whole seconds ($SECONDS), so a 1-second deadline can
+    // pass a few milliseconds after the first check. 2 seconds leaves at
+    // least one full second of checks, even on a loaded machine.
+    const res = await wait(2, 404);
     assert.equal(res.status, 1);
     assert.ok(requests.length > 1, "it gave up without checking again");
     assert.match(res.stderr, /did not appear on npm within/);
