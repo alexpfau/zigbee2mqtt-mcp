@@ -174,8 +174,26 @@ const MUTANTS = [
   {
     name: "broker handshake ignored",
     file: "src/tools.ts",
-    from: "brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError;",
-    to: "brokerReachable = e instanceof NoBridgeDataError;",
+    from: "brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError || loginRefused;",
+    to: "brokerReachable = e instanceof NoBridgeDataError || loginRefused;",
+  },
+  {
+    name: "refused login reported as an unreachable broker again",
+    file: "src/tools.ts",
+    from: "brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError || loginRefused;",
+    to: "brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError;",
+  },
+  {
+    name: "refused login not recognized",
+    file: "src/tools.ts",
+    from: "loginRefused = e instanceof BrokerAuthError;",
+    to: "loginRefused = false;",
+  },
+  {
+    name: "refused login falls through to the base-topic hint",
+    file: "src/tools.ts",
+    from: "      if (loginRefused) {\n        hints.push(",
+    to: "      if (false) {\n        hints.push(",
   },
   {
     name: "write mode defaults to full",

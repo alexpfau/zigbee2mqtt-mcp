@@ -178,7 +178,7 @@ Opt in to the destructive tier only when you want it:
 
 | Tool | Purpose |
 | --- | --- |
-| `z2m_connection_status` | Broker reachability, TLS posture and cached message counts — reports instead of throwing, even when nothing is configured yet |
+| `z2m_connection_status` | Broker reachability, a refused login, TLS posture and cached message counts — reports instead of throwing, even when nothing is configured yet |
 | `z2m_bridge_info` | Version, coordinator, channel, PAN ID, permit_join, restart_required, runtime stats |
 | `z2m_list_devices` | Filter and sort devices by type, availability, link quality, battery, pending update |
 | `z2m_get_device` | Exposes, settable options, endpoints, bindings, configured reportings, current state |
