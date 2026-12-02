@@ -19,7 +19,7 @@ const RESPONSE = "zigbee2mqtt/bridge/response/coordinator_check";
 const MISSING = { missing_routers: [{ ieee_address: "0x1", friendly_name: "R1" }] };
 
 /** How the stand-in for Zigbee2MQTT answers each check, in order: after `after` ms, or never. */
-type Answer = { after: number; error?: string } | "silent";
+type Answer = { after: number; error?: string; data?: unknown } | "silent";
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -59,7 +59,7 @@ async function setup({ answers = [], hold = false }: { answers?: Answer[]; hold?
         RESPONSE,
         answer.error
           ? { status: "error", error: answer.error, data: {}, transaction }
-          : { status: "ok", data: MISSING, transaction },
+          : { status: "ok", data: answer.data ?? MISSING, transaction },
       );
     }, answer.after);
   };
@@ -242,22 +242,50 @@ describe("z2m_coordinator_check time limit", () => {
     assert.deepEqual(joined.value, MISSING);
   });
 
-  it("returns an answer that came in while the call waited for the connection, without asking again", async () => {
+  it("gives a call that joined while reconnecting the answer another waiting call gets too", async () => {
     const { broker, asked, call } = await setup({ answers: [{ after: 25_000 }] });
-    await call();
+    const first = await call({ wait_seconds: 60 });
     await advance(21_000);
     const connection = broker.connections[0]!;
     connection.drop();
     await advance(1_050);
     // The client checks for the reconnect every 100 ms, so this call sees it 75 ms after the answer is in.
-    const next = await call();
+    const joined = await call();
     await advance(2_925);
     connection.restore();
     await advance(100);
-    assert.equal(next.done, true);
+    assert.deepEqual(first.value, MISSING);
+    assert.deepEqual(joined.value, MISSING);
+    assert.equal(asked.length, 1, "the joining call asked the adapter again");
+  });
+
+  it("keeps an answer that comes after the check timed out", async () => {
+    const { asked, call } = await setup({ answers: [{ after: 185_000 }, { after: 1_000 }] });
+    await call();
+    await advance(186_000);
+    const next = await call();
+    assert.equal(next.done, true, "asked the adapter again instead of returning its late answer");
     assert.deepEqual(next.value.missing_routers, MISSING.missing_routers);
-    assert.equal(next.value.age_seconds, 0);
-    assert.equal(asked.length, 1, "asked the adapter again though its answer was in");
+    assert.equal(next.value.age_seconds, 1);
+    assert.equal(asked.length, 1);
+  });
+
+  it("stops listening for a timed-out check's answer once a newer check runs", async () => {
+    const { asked, call } = await setup({ answers: [{ after: 200_000, data: { missing_routers: [] } }, { after: 30_000 }] });
+    await call();
+    await advance(185_000);
+    const timedOut = await call();
+    assert.match(String(timedOut.error), /did not answer the check within 3 minutes/);
+    const newer = await call();
+    await advance(20_000);
+    assert.equal(newer.value.running, true);
+    // The first check's answer has come in; the newer check is still running.
+    await advance(1_000);
+    const poll = await call();
+    assert.equal(poll.done, false, "returned the older check's answer while a newer one ran");
+    await advance(10_000);
+    assert.deepEqual(poll.value, MISSING);
+    assert.equal(asked.length, 2);
   });
 
   it("waits longer when asked to with wait_seconds", async () => {

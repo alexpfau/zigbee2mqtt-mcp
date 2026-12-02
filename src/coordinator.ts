@@ -17,8 +17,6 @@ type Outcome = { ok: true; data: unknown } | { ok: false; error: unknown };
 interface Running {
   startedAt: number;
   outcome: Promise<Outcome>;
-  /** Calls waiting on this check right now. */
-  waiting: number;
 }
 
 /**
@@ -31,6 +29,8 @@ interface Running {
 export class CoordinatorChecker {
   private running?: Running;
   private kept?: { at: number; outcome: Outcome };
+  /** Stops listening for the late answer of a check that timed out. */
+  private stopListening?: () => void;
 
   constructor(private readonly client: Z2MClient) {}
 
@@ -40,26 +40,20 @@ export class CoordinatorChecker {
 
     const kept = this.takeKept();
     if (kept) return kept;
-    // Also for a call that joins a running check: connect() is what brings
-    // back a connection that stopped retrying, and the answer needs one.
+    // Taken before connecting, so a call that joins a running check gets its
+    // outcome even if it comes in while the connection is set up.
+    let run = this.running;
+    // Also for a call that joins: connect() is what brings back a connection
+    // that stopped retrying, and the answer needs one.
     await this.connect(deadline, limit);
-    if (!this.running) {
-      // An outcome may have come in while this call waited for the connection.
-      const late = this.takeKept();
-      if (late) return late;
-      this.running = this.start();
-    }
+    // Another call may have started one while this one waited for the connection.
+    run ??= this.running ?? this.start();
 
-    const run = this.running;
-    run.waiting++;
-    let outcome: Outcome | undefined;
-    try {
-      outcome = await within(run.outcome, deadline - Date.now());
-      // The check's own timeout can fall due with this call's, and ends it moments later.
-      if (!outcome && Date.now() - run.startedAt >= CHECK_TIMEOUT_MS) outcome = await within(run.outcome, 1_000);
-    } finally {
-      run.waiting--;
-    }
+    let outcome = await within(run.outcome, deadline - Date.now());
+    // The check's own timeout can fall due with this call's, and ends it moments later.
+    if (!outcome && Date.now() - run.startedAt >= CHECK_TIMEOUT_MS) outcome = await within(run.outcome, 1_000);
+    // This call reports it, so it is no longer kept for the next.
+    if (outcome && this.kept?.outcome === outcome) this.kept = undefined;
 
     if (!outcome) {
       return {
@@ -93,18 +87,40 @@ export class CoordinatorChecker {
   }
 
   private start(): Running {
+    this.stopListening?.();
     const outcome = this.client.request("coordinator_check", {}, CHECK_TIMEOUT_MS).then(
       (data): Outcome => ({ ok: true, data }),
       (error: unknown): Outcome => ({ ok: false, error }),
     );
-    const run: Running = { startedAt: Date.now(), outcome, waiting: 0 };
-    // Registered before any call waits on the outcome, so it runs first: a
-    // waiting call that gets the outcome means it is not kept.
+    const run: Running = { startedAt: Date.now(), outcome };
+    // Registered before any call waits on the outcome, so it runs first, and a
+    // call that reports the outcome finds it kept and clears it.
     void outcome.then((settled) => {
       this.running = undefined;
-      if (run.waiting === 0) this.kept = { at: Date.now(), outcome: settled };
+      this.kept = { at: Date.now(), outcome: settled };
+      if (!settled.ok && settled.error instanceof RequestTimeoutError) this.listenLate(settled.error.transaction);
     });
+    this.running = run;
     return run;
+  }
+
+  /**
+   * Timing out ends only this server's wait: the adapter may still finish its
+   * backup. Its answer is kept when it comes, unless a newer check has started
+   * by then, which also stops listening for it.
+   */
+  private listenLate(transaction: string): void {
+    const stop = this.client.onResponse("coordinator_check", (response) => {
+      if (response.transaction !== transaction) return;
+      stop();
+      this.stopListening = undefined;
+      const outcome: Outcome =
+        response.status === "ok"
+          ? { ok: true, data: response.data }
+          : { ok: false, error: new Error(response.error ?? "Zigbee2MQTT returned an error for coordinator_check") };
+      this.kept = { at: Date.now(), outcome };
+    });
+    this.stopListening = stop;
   }
 }
 
@@ -119,8 +135,9 @@ function notConnected(limit: string): NotSentError {
 function failure(error: unknown, age?: number): Error {
   const reason =
     error instanceof RequestTimeoutError
-      ? `The coordinator did not answer the check within ${CHECK_TIMEOUT_MS / 60_000} minutes. The adapter ` +
-        "may be overloaded or failing; z2m_get_logs may show why."
+      ? `The coordinator did not answer the check within ${CHECK_TIMEOUT_MS / 60_000} minutes, so this ` +
+        "server stopped waiting. The adapter may be overloaded or failing; z2m_get_logs may show why. If it " +
+        "still answers, the next call returns that answer."
       : error instanceof Error
         ? error.message
         : String(error);
