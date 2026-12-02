@@ -1,5 +1,5 @@
 import type { Z2MClient } from "./client.js";
-import { NoBridgeDataError } from "./client.js";
+import { BrokerAuthError, NoBridgeDataError } from "./client.js";
 import { scrubSecrets } from "./redact.js";
 import type { Config } from "./config.js";
 import {
@@ -14,7 +14,7 @@ import {
 export type Tier = "read" | "safe" | "full";
 
 /**
- * MCP behavioural hints. Clients use these to decide whether a tool may run
+ * MCP behavioral hints. Clients use these to decide whether a tool may run
  * without asking the user, so they must be accurate rather than optimistic.
  */
 export interface ToolAnnotations {
@@ -185,7 +185,8 @@ const readTools: ToolDef[] = [
       "Check whether this server can reach the MQTT broker and whether Zigbee2MQTT is publishing to it. " +
       "Read-only, and the only tool that reports rather than throws when the connection is down or not " +
       "configured at all, so call it first when any other tool fails with a connection or timeout error. " +
-      "Distinguishes an unreachable broker from a reachable broker carrying no Zigbee2MQTT data, which " +
+      "Distinguishes an unreachable broker from one that refused the login (login_refused: fix the username " +
+      "and password, not the network) and from a reachable broker carrying no Zigbee2MQTT data, which " +
       "usually means Z2M_BASE_TOPIC does not match the mqtt.base_topic setting in Zigbee2MQTT. Reports " +
       "the broker URL with credentials redacted, TLS settings, cached message counts and the write mode.",
     inputSchema: EMPTY,
@@ -194,6 +195,7 @@ const readTools: ToolDef[] = [
         return {
           configured: false,
           broker_reachable: false,
+          login_refused: false,
           zigbee2mqtt_responding: false,
           error: ctx.configError,
           hints: ["Set Z2M_MQTT_URL in the server's environment, then call this tool again."],
@@ -202,20 +204,31 @@ const readTools: ToolDef[] = [
 
       let brokerReachable = true;
       let zigbee2mqttResponding = true;
+      let loginRefused = false;
       let error: string | undefined;
       try {
         await ctx.client.connect();
       } catch (e) {
         error = scrubSecrets((e as Error).message, ctx.config);
         zigbee2mqttResponding = false;
+        // A refusal is the broker's own answer, even on a first login that
+        // never completed a CONNACK.
+        loginRefused = e instanceof BrokerAuthError;
         // Whether the broker answered is a fact the client observed, not
         // something to infer from which error happened to surface.
-        brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError;
+        brokerReachable = ctx.client.status().broker_handshake || e instanceof NoBridgeDataError || loginRefused;
       }
 
       const status = ctx.client.status();
       const hints: string[] = [];
-      if (!brokerReachable) {
+      if (loginRefused) {
+        hints.push(
+          "The broker is reachable but refused the login. Correct the username and password: " +
+            "Z2M_MQTT_USERNAME and Z2M_MQTT_PASSWORD, or in the Home Assistant app mqtt_username and " +
+            "mqtt_password (or the Mosquitto broker app). The app reads its login only at start, so restart " +
+            "it after changing them. A login fixed on the broker side works from the next tool call.",
+        );
+      } else if (!brokerReachable) {
         hints.push(
           "Could not reach the broker. Check that Z2M_MQTT_URL points at the MQTT broker Zigbee2MQTT " +
             "uses rather than the Zigbee2MQTT frontend port, and that any credentials are correct.",
@@ -234,6 +247,7 @@ const readTools: ToolDef[] = [
       return {
         configured: true,
         broker_reachable: brokerReachable,
+        login_refused: loginRefused,
         zigbee2mqtt_responding: zigbee2mqttResponding,
         ...status,
         error,
@@ -311,7 +325,7 @@ const readTools: ToolDef[] = [
       "List Zigbee devices with administrative detail: type, model, vendor, power source, link quality, " +
       "battery, availability, last_seen, interview state and pending OTA updates. Read-only, though " +
       "collect_seconds will wait before answering. Use this to answer 'which devices are offline' or " +
-      "'which have the weakest signal'. Prefer z2m_health_report for a prioritised summary of everything " +
+      "'which have the weakest signal'. Prefer z2m_health_report for a prioritized summary of everything " +
       "wrong at once, and z2m_get_device when you need one device's exposes, options or bindings. " +
       "Returns {total, returned, capabilities, devices[]}.",
     inputSchema: {
@@ -476,7 +490,7 @@ const readTools: ToolDef[] = [
       type: "object",
       properties: {
         include_routes: { type: "boolean", description: "Include active routes. Slower. Default false." },
-        raw: { type: "boolean", description: "Return the unsummarised graph. Default false." },
+        raw: { type: "boolean", description: "Return the unsummarized graph. Default false." },
         timeout_ms: { type: "number", description: "Scan timeout. Default 180000." },
         max_nodes: { type: "number", description: "Cap the nodes returned. Default 200." },
       },
@@ -738,7 +752,7 @@ const safeTools: ToolDef[] = [
       "Rename a device's friendly_name. Renaming changes its MQTT topic, so anything referencing the old " +
       "name (automations, dashboards, scripts) breaks until updated — this is reversible only by renaming " +
       "back. Set homeassistant_rename to also rename the Home Assistant entity. " +
-      "Use z2m_set_device_options for behaviour changes that do not affect the topic.",
+      "Use z2m_set_device_options for behavior changes that do not affect the topic.",
     inputSchema: {
       type: "object",
       properties: {
