@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Z2MClient } from "../src/client.js";
+import { createLogger } from "../src/config.js";
 import { MAX_RESULT_BYTES, render, toolErrorText } from "../src/render.js";
+import { createServer } from "../src/server.js";
+import type { ToolDef } from "../src/tools.js";
+import { config } from "./helpers.js";
 
 describe("render", () => {
   it("pretty-prints a result", () => {
@@ -21,6 +28,28 @@ describe("render", () => {
     assert.ok(huge.length < MAX_RESULT_BYTES + 300, "truncation did not bound the payload");
     assert.match(huge, /truncated at 100000 characters/);
     assert.match(huge, /Narrow the query/);
+  });
+
+  it("says how to narrow the answer the way the tool that gave it can", async () => {
+    const huge = { map: Array.from({ length: 20_000 }, (_, i) => ({ name: `node-${i}` })) };
+    const tool: ToolDef = {
+      name: "z2m_huge",
+      tier: "read",
+      description: "Returns more than fits.",
+      annotations: { title: "Huge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      narrowHint: "Pass device.",
+      inputSchema: { type: "object", properties: {} },
+      handler: async () => huge,
+    };
+    const server = createServer({ client: {} as Z2MClient, config: config() }, [tool], createLogger("silent"), "0");
+    const client = new Client({ name: "test", version: "0" });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    const result = await client.callTool({ name: "z2m_huge", arguments: {} });
+    const text = (result.content as { text: string }[])[0]!.text;
+    await client.close();
+    assert.match(text, /characters of \d+\. Pass device\.$/);
+    assert.doesNotMatch(text, /a specific device/);
   });
 
   it("leaves a payload under the limit untouched", () => {

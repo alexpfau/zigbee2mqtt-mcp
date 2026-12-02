@@ -69,7 +69,7 @@ export function createServer(
     try {
       const result = await tool.handler(request.params.arguments ?? {}, ctx);
       return {
-        content: [{ type: "text" as const, text: render(result) }],
+        content: [{ type: "text" as const, text: render(result, tool.narrowHint) }],
       };
     } catch (error) {
       const text = toolErrorText(tool.name, error, config);
