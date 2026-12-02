@@ -108,8 +108,8 @@ const MUTANTS = [
   {
     name: "response correlation ignores the sub-topic",
     file: "src/client.ts",
-    from: "const waiter = this.waiters.get(waiterKey(subTopic, response.transaction));",
-    to: 'const waiter = this.waiters.get(waiterKey("", response.transaction));',
+    from: "this.waiters.get(waiterKey(subTopic, response.transaction))?.(response);",
+    to: 'this.waiters.get(waiterKey("", response.transaction))?.(response);',
   },
   {
     name: "malformed response still invokes the waiter",
@@ -300,8 +300,14 @@ const MUTANTS = [
   {
     name: "network map takes an end device's strongest neighbor for its parent",
     file: "src/networkmap.ts",
-    from: 'const viaParent = node.type === "Router" || coordinator ? undefined : strongest(asChild);',
-    to: "const viaParent = undefined;",
+    from: "const link = relays ? strongest(touching) : strongest(asChild);",
+    to: "const link = strongest(touching);",
+  },
+  {
+    name: "network map takes an end device's depth from a stale child entry",
+    file: "src/networkmap.ts",
+    from: "const depthRows = relays ? touching : link ? [link] : [];",
+    to: "const depthRows = touching;",
   },
   {
     name: "network map reports depth 15 as a depth",
@@ -372,20 +378,68 @@ const MUTANTS = [
   {
     name: "network map forgets a failed scan",
     file: "src/networkmap.ts",
-    from: "        this.failure = { error, at, quietUntil };",
+    from: "        this.failure = { error, at };",
     to: "",
   },
   {
-    name: "network map keeps a failure after a newer map",
+    name: "network map keeps a reported failure after a newer map",
     file: "src/networkmap.ts",
-    from: "    this.failure = undefined;",
+    from: "if (this.failure?.reported) this.failure = undefined;",
+    to: "if (false) this.failure = undefined;",
+  },
+  {
+    name: "network map drops a failure no call has reported",
+    file: "src/networkmap.ts",
+    from: "else if (this.failure) this.failure.superseded = true;",
+    to: "else this.failure = undefined;",
+  },
+  {
+    name: "network map reports a superseded failure forever",
+    file: "src/networkmap.ts",
+    from: "      if (failure.superseded) this.failure = undefined;\n",
     to: "",
   },
   {
-    name: "network map rescans while a timed-out scan may still run",
+    name: "network map starts a scan while a timed-out one may still run",
     file: "src/networkmap.ts",
-    from: "error instanceof RequestTimeoutError ? at + timeoutMs : at",
-    to: "at",
+    from: "    if (this.stuck && now < this.stuck.until) return;\n",
+    to: "",
+  },
+  {
+    name: "network map waits only timeout_ms for a timed-out scan",
+    file: "src/networkmap.ts",
+    from: "until: at + Math.max(timeoutMs, MIN_STUCK_MS)",
+    to: "until: at + timeoutMs",
+  },
+  {
+    name: "network map waits ten minutes for a timed-out scan whatever timeout_ms says",
+    file: "src/networkmap.ts",
+    from: "until: at + Math.max(timeoutMs, MIN_STUCK_MS)",
+    to: "until: at + MIN_STUCK_MS",
+  },
+  {
+    name: "network map keeps waiting for a timed-out scan that answered",
+    file: "src/networkmap.ts",
+    from: "      this.stuck = undefined;\n",
+    to: "",
+  },
+  {
+    name: "network map takes any answer for the timed-out scan's",
+    file: "src/networkmap.ts",
+    from: "if (this.stuck && response.transaction === this.stuck.transaction) {",
+    to: "if (this.stuck) {",
+  },
+  {
+    name: "network map ignores a late error answer",
+    file: "src/networkmap.ts",
+    from: "        this.failure = { error: new Error(response.error",
+    to: "        void { error: new Error(response.error",
+  },
+  {
+    name: "network map accepts an answer without a map",
+    file: "src/networkmap.ts",
+    from: "        if (!Array.isArray(data?.value?.nodes)) {",
+    to: "        if (false) {",
   },
   {
     name: "network map adopts a map that is not raw",
@@ -430,13 +484,13 @@ const MUTANTS = [
     to: 'num(args, "wait_seconds", { min: 0, max: 600, fallback: 0 })',
   },
   {
-    name: "unclaimed listeners also get claimed responses",
+    name: "response listeners miss responses a request waits for",
     file: "src/client.ts",
-    from: "      waiter(response);\n      return;\n",
-    to: "      waiter(response);\n",
+    from: "for (const listener of this.responseListeners.get(subTopic) ?? []) {",
+    to: "for (const listener of this.waiters.has(waiterKey(subTopic, response.transaction)) ? [] : this.responseListeners.get(subTopic) ?? []) {",
   },
   {
-    name: "a throwing unclaimed listener escapes the message handler",
+    name: "a throwing response listener escapes the message handler",
     file: "src/client.ts",
     from: "      try {\n        listener(response);\n      } catch (error) {",
     to: "      listener(response);\n      try {\n      } catch (error) {",
@@ -446,6 +500,12 @@ const MUTANTS = [
     file: "src/client.ts",
     from: "          new RequestTimeoutError(",
     to: "          new Error(",
+  },
+  {
+    name: "a request timeout loses its transaction",
+    file: "src/client.ts",
+    from: "            transaction,\n          ),",
+    to: '            "",\n          ),',
   },
   {
     name: "client trusts 'connected' while a connect is still in flight",

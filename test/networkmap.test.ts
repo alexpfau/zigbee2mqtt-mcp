@@ -15,6 +15,7 @@ import { selectTools } from "../src/tools.js";
 import { config } from "./helpers.js";
 
 interface Pending {
+  transaction: string;
   subTopic: string;
   payload: Record<string, unknown>;
   timeoutMs?: number;
@@ -41,16 +42,25 @@ class FakeClient {
   }
 
   request(subTopic: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
-    return new Promise((resolve, reject) => this.requests.push({ subTopic, payload, timeoutMs, resolve, reject }));
+    const transaction = `mcp-${this.requests.length + 1}`;
+    return new Promise((resolve, reject) =>
+      this.requests.push({ transaction, subTopic, payload, timeoutMs, resolve, reject }),
+    );
   }
 
-  onUnclaimedResponse(subTopic: string, listener: (response: BridgeResponse) => void) {
+  /** Answers a request the way the real client does: listeners first, then the waiting request. */
+  respond(pending: Pending, data: unknown) {
+    this.broadcast({ status: "ok", data, transaction: pending.transaction });
+    pending.resolve(data);
+  }
+
+  onResponse(subTopic: string, listener: (response: BridgeResponse) => void) {
     assert.equal(subTopic, "networkmap");
     this.listeners.push(listener);
     return () => undefined;
   }
 
-  /** A networkmap response that no request of this process claimed. */
+  /** A networkmap response as it arrives on the broker. */
   broadcast(response: BridgeResponse) {
     for (const listener of this.listeners) listener(response);
   }
@@ -75,7 +85,7 @@ function setup() {
   /** Answers the latest request, once the scan has reached it. */
   const answer = async (value: RawNetworkMap = MAP, routes = false) => {
     await settle();
-    fake.requests.at(-1)!.resolve({ type: "raw", routes, value });
+    fake.respond(fake.requests.at(-1)!, { type: "raw", routes, value });
     await settle();
   };
   const fail = async (error: unknown) => {
@@ -83,7 +93,14 @@ function setup() {
     fake.requests.at(-1)!.reject(error);
     await settle();
   };
-  return { fake, clock, scanner, get, answer, fail };
+  /** The latest request times out in this server; Zigbee2MQTT may still be scanning. */
+  const timeOut = async () => {
+    await settle();
+    const pending = fake.requests.at(-1)!;
+    pending.reject(new RequestTimeoutError("Timed out", pending.transaction));
+    await settle();
+  };
+  return { fake, clock, scanner, get, answer, fail, timeOut };
 }
 
 describe("network map scanner", () => {
@@ -198,30 +215,84 @@ describe("network map scanner", () => {
     assert.ok(state.failure);
   });
 
-  it("after a timeout, starts no scan on its own while the bridge may still be scanning, and uses the late map", async () => {
-    const { fake, clock, get, fail } = setup();
+  it("starts no scan, refresh included, while a timed-out scan may still run, and uses its late map", async () => {
+    const { fake, clock, get, timeOut } = setup();
     await get({ timeoutMs: 5_000 });
-    await fail(new RequestTimeoutError("Timed out"));
-    clock.t += 4_999;
-    const quiet = await get();
+    await timeOut();
+    clock.t += 60_000;
+    const stuck = await get({ refresh: true });
     assert.equal(fake.requests.length, 1, "a scan started while the timed-out one may still run");
-    assert.equal(quiet.failure?.quietUntil, quiet.failure!.at + 5_000);
-    fake.broadcast({ status: "ok", data: { type: "raw", routes: false, value: MAP } });
+    assert.ok(stuck.stuckUntil, "the answer did not say why no scan starts");
+    fake.broadcast({ status: "ok", data: { type: "raw", routes: false, value: MAP }, transaction: "mcp-1" });
     const late = await get();
     assert.deepEqual(late.map?.value, MAP, "the late answer was not used");
-    assert.equal(late.failure, undefined);
+    assert.equal(late.failure, undefined, "the timeout outlived the map that answered it");
+    assert.equal(late.stuckUntil, undefined);
+    await get({ refresh: true });
+    assert.equal(fake.requests.length, 2, "the late answer did not end the wait");
   });
 
-  it("lets refresh start a scan after a timeout, and rescans on its own once the timeout has passed", async () => {
-    const { fake, clock, get, fail } = setup();
+  it("starts a scan again once a timed-out scan answers with an error, and reports that error", async () => {
+    const { fake, get, timeOut } = setup();
     await get({ timeoutMs: 5_000 });
-    await fail(new RequestTimeoutError("Timed out"));
-    await get({ refresh: true, timeoutMs: 5_000 });
+    await timeOut();
+    fake.broadcast({ status: "error", error: "Failed to execute LQI", data: {}, transaction: "mcp-other" });
+    assert.equal((await get()).stuckUntil !== undefined, true, "another client's answer ended the wait");
+    fake.broadcast({ status: "error", error: "Failed to execute LQI", data: {}, transaction: "mcp-1" });
+    const state = await get();
     assert.equal(fake.requests.length, 2);
-    await fail(new RequestTimeoutError("Timed out"));
-    clock.t += 5_000;
+    assert.match(String((state.failure?.error as Error)?.message), /Failed to execute LQI/);
+  });
+
+  it("gives up on a timed-out scan after timeout_ms, ten minutes at least", async () => {
+    for (const [timeoutMs, waitMs] of [
+      [5_000, 10 * 60_000],
+      [20 * 60_000, 20 * 60_000],
+    ] as const) {
+      const { fake, clock, get, timeOut } = setup();
+      await get({ timeoutMs });
+      await timeOut();
+      clock.t += waitMs - 1;
+      await get();
+      assert.equal(fake.requests.length, 1, `a scan started ${waitMs - 1} ms after a ${timeoutMs} ms timeout`);
+      clock.t += 1;
+      await get();
+      assert.equal(fake.requests.length, 2, `no scan started ${waitMs} ms after a ${timeoutMs} ms timeout`);
+    }
+  });
+
+  it("reports a failure no call has seen, even when the next scan succeeds", async () => {
+    const { get, answer, fail } = setup();
     await get();
-    assert.equal(fake.requests.length, 3);
+    await fail(new Error("Zigbee2MQTT says no"));
+    const pending = get({ waitMs: 5_000 });
+    await answer();
+    const state = await pending;
+    assert.deepEqual(state.map?.value, MAP);
+    assert.match(String((state.failure?.error as Error)?.message), /says no/, "the failure was never reported");
+    assert.equal(state.failure?.superseded, true);
+    assert.equal((await get()).failure, undefined, "a reported failure stayed after a newer map");
+  });
+
+  it("fails a scan that Zigbee2MQTT answers without a map", async () => {
+    const { fake, get } = setup();
+    const failed = assert.rejects(get({ waitMs: 5_000 }), /without a map/);
+    await settle();
+    fake.respond(fake.requests[0]!, { type: "raw", routes: false, value: { links: [] } });
+    await failed;
+  });
+
+  it("stores maps in the order Zigbee2MQTT sent them", async () => {
+    const { fake, get } = setup();
+    await get();
+    await settle();
+    // This server's answer, then another client's, in one burst of messages.
+    const ours = fake.requests[0]!;
+    fake.broadcast({ status: "ok", data: { type: "raw", routes: false, value: MAP }, transaction: ours.transaction });
+    fake.broadcast({ status: "ok", data: { type: "raw", routes: false, value: OTHER_MAP }, transaction: "frontend-3" });
+    ours.resolve({ type: "raw", routes: false, value: MAP });
+    await settle();
+    assert.deepEqual((await get()).map?.value, OTHER_MAP, "an older map replaced a newer one");
   });
 
   it("adopts only successful raw maps that no request claimed", async () => {
@@ -272,6 +343,7 @@ const R3 = "0x0017880100000003";
 const E1 = "0x00158d0000000001";
 const E2 = "0x00158d0000000002";
 const E3 = "0x00158d0000000003";
+const E4 = "0x00158d0000000004";
 const GONE = "0x00158d00000000ff";
 
 const link = (source: string, target: string, relationship: number, lqi: number, depth: number, routes = 0) => ({
@@ -295,6 +367,7 @@ const MESH: RawNetworkMap = {
     { ieeeAddr: E1, friendlyName: "Hall Sensor", type: "EndDevice" },
     { ieeeAddr: E2, friendlyName: "Kitchen Sensor", type: "EndDevice" },
     { ieeeAddr: E3, friendlyName: "Lost Sensor", type: "EndDevice" },
+    { ieeeAddr: E4, friendlyName: "Far Sensor", type: "EndDevice" },
   ],
   links: [
     link(R1, C, 2, 120, 1),
@@ -308,6 +381,8 @@ const MESH: RawNetworkMap = {
     link(E2, R2, 1, 20, 2),
     // Heard by R1, but not its child.
     link(E2, R1, 3, 90, 15),
+    // Heard by R1, but no router lists it as a child, as when its parent did not answer.
+    link(E4, R1, 3, 80, 15),
     // A child the router still lists after the device was removed.
     link(GONE, R2, 1, 166, 2),
   ],
@@ -327,6 +402,14 @@ describe("network map summary", () => {
     const kitchen = node(summary, "Kitchen Sensor");
     assert.equal(kitchen.parent, "Kitchen Plug", "a stale child entry or a non-child neighbor was taken for the parent");
     assert.equal(kitchen.linkquality, 20);
+    assert.equal(kitchen.depth, 2, "the depth came from the stale child entry");
+  });
+
+  it("gives an end device no parent when no router lists it as a child", () => {
+    const far = node(summarize(), "Far Sensor");
+    assert.equal(far.parent, null, "a neighbor that only heard it was taken for its parent");
+    assert.equal(far.linkquality, undefined);
+    assert.equal(far.neighbour_count, 1);
   });
 
   it("lists only devices that no router lists as orphans", () => {
@@ -343,7 +426,7 @@ describe("network map summary", () => {
     assert.equal(hall.parent, "Kitchen Plug");
     assert.equal(hall.linkquality, 200);
     assert.equal(hall.depth, 1, "the depth its neighbors report for it");
-    assert.equal(hall.neighbour_count, 5);
+    assert.equal(hall.neighbour_count, 6);
     assert.equal(node(summary, "Kitchen Plug").depth, undefined, "depth 15 means unknown");
     const coordinator = node(summary, "Coordinator");
     assert.equal(coordinator.parent, null);
@@ -362,7 +445,7 @@ describe("network map summary", () => {
     );
     assert.deepEqual(summary.scan_failed, [{ friendly_name: "Garage Plug", ieee_address: R3, failed: ["lqi"] }]);
     assert.deepEqual(summary.unknown_neighbors, [{ ieee_address: GONE, seen_by: ["Kitchen Plug"] }]);
-    assert.equal(summary.link_count, 10);
+    assert.equal(summary.link_count, 11);
   });
 
   it("reads Zigbee2MQTT 1.x links, which have only the flat address fields", () => {
@@ -379,9 +462,9 @@ describe("network map summary", () => {
 
   it("says so when the node list is capped, and still finds orphans beyond the cap", () => {
     const summary = summarize(MESH, 2);
-    assert.equal(summary.total_nodes, 7);
+    assert.equal(summary.total_nodes, 8);
     assert.equal(summary.node_count, 2);
-    assert.match(summary.truncated!, /2 of 7 nodes/);
+    assert.match(summary.truncated!, /2 of 8 nodes/);
     assert.deepEqual(
       summary.orphans.map((n) => n.friendly_name),
       ["Lost Sensor"],
@@ -417,7 +500,7 @@ describe("network map answer", () => {
     assert.equal(out.scan.ask_again_in_seconds, 40);
     assert.match(out.note, /12 minutes ago/);
     assert.match(out.note, /Call again in about 40 seconds/);
-    assert.equal(out.total_nodes, 7);
+    assert.equal(out.total_nodes, 8);
   });
 
   it("never asks to call again sooner than in ten seconds", () => {
@@ -441,14 +524,14 @@ describe("network map answer", () => {
     assert.equal(out.nodes, undefined);
   });
 
-  it("says when no scan starts on its own after a timeout", () => {
+  it("says when no scan can start while a timed-out one may still run", () => {
     const now = 10_000_000;
     const out = presentNetworkMap(
-      { calledAt: now, now, failure: { error: new Error("Timed out"), at: now - 1_000, quietUntil: now + 60_000 } },
+      { calledAt: now, now, failure: { error: new Error("Timed out"), at: now - 1_000 }, stuckUntil: now + 60_000 },
       options,
     ) as any;
     assert.equal(out.last_error.message, "Timed out");
-    assert.match(out.note, /No new scan starts on its own/);
+    assert.match(out.note, /no new scan starts, refresh included/);
   });
 });
 
@@ -459,7 +542,7 @@ describe("z2m_network_map", () => {
     const fake = new FakeClient();
     const pending = tool.handler({}, { client: fake.client, config: config() });
     await settle();
-    fake.requests[0]!.resolve({ type: "raw", routes: false, value: MESH });
+    fake.respond(fake.requests[0]!, { type: "raw", routes: false, value: MESH });
     const out = (await pending) as any;
     assert.equal(fake.requests[0]!.timeoutMs, 600_000);
     assert.equal(out.age_seconds, 0);
@@ -471,7 +554,7 @@ describe("z2m_network_map", () => {
     const ctx = { client: fake.client, config: config({ password: "hunter2" }) };
     const first = tool.handler({}, ctx);
     await settle();
-    fake.requests[0]!.resolve({ type: "raw", routes: false, value: MESH });
+    fake.respond(fake.requests[0]!, { type: "raw", routes: false, value: MESH });
     await first;
     const second = tool.handler({ refresh: true }, ctx);
     await settle();

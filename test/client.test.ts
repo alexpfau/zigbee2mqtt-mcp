@@ -282,42 +282,38 @@ describe("bridge request correlation", () => {
     assert.equal(waiterKey("device/rename", 7), waiterKey("device/rename", "7"));
   });
 
-  it("passes a response nobody waits for to that sub-topic's unclaimed listeners only", () => {
+  it("passes every response on a sub-topic to its listeners, in order and before the waiting request", () => {
     const { c, feed, waiters } = client();
-    const seen: BridgeResponse[] = [];
+    const order: string[] = [];
     let other = 0;
-    c.onUnclaimedResponse("networkmap", (r) => seen.push(r));
-    c.onUnclaimedResponse("device/rename", () => other++);
-    waiters.set(waiterKey("networkmap", "mcp-1"), () => undefined);
+    c.onResponse("networkmap", (r) => order.push(`listener ${r.transaction}`));
+    c.onResponse("device/rename", () => other++);
+    waiters.set(waiterKey("networkmap", "mcp-1"), (r) => order.push(`waiter ${r.transaction}`));
     feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok", transaction: "mcp-1" });
     feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok", transaction: "frontend-7" });
-    assert.deepEqual(
-      seen.map((r) => r.transaction),
-      ["frontend-7"],
-      "a response a request was waiting for also went to the unclaimed listeners",
-    );
+    assert.deepEqual(order, ["listener mcp-1", "waiter mcp-1", "listener frontend-7"]);
     assert.equal(other, 0);
   });
 
-  it("stops calling an unclaimed listener once it is removed", () => {
+  it("stops calling a response listener once it is removed", () => {
     const { c, feed } = client();
     let calls = 0;
-    const remove = c.onUnclaimedResponse("networkmap", () => calls++);
+    const remove = c.onResponse("networkmap", () => calls++);
     feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok" });
     remove();
     feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok" });
     assert.equal(calls, 1);
   });
 
-  it("logs a throwing unclaimed listener instead of throwing out of the message handler", () => {
+  it("logs a throwing response listener instead of throwing out of the message handler", () => {
     const errors: string[] = [];
     const log = { ...createLogger("silent"), error: (...args: unknown[]) => void errors.push(args.join(" ")) };
     const c = new Z2MClient(config(), log);
     let later = false;
-    c.onUnclaimedResponse("networkmap", () => {
+    c.onResponse("networkmap", () => {
       throw new Error("boom");
     });
-    c.onUnclaimedResponse("networkmap", () => {
+    c.onResponse("networkmap", () => {
       later = true;
     });
     assert.doesNotThrow(() =>
@@ -554,14 +550,19 @@ describe("Z2MClient refused login", () => {
 });
 
 describe("Z2MClient request timeout", () => {
-  it("rejects with a RequestTimeoutError and passes the late answer to unclaimed listeners", async () => {
+  it("rejects with a RequestTimeoutError naming its transaction, and passes the late answer to listeners", async () => {
     const { c, fakes, complete } = fakeClient();
     const late: BridgeResponse[] = [];
-    c.onUnclaimedResponse("networkmap", (r) => late.push(r));
+    c.onResponse("networkmap", (r) => late.push(r));
     const pending = c.request("networkmap", { type: "raw" }, 50);
     await complete();
-    await assert.rejects(pending, (error) => error instanceof RequestTimeoutError && /may still be running/.test(error.message));
+    let timeout: RequestTimeoutError | undefined;
+    await assert.rejects(pending, (error) => {
+      timeout = error as RequestTimeoutError;
+      return error instanceof RequestTimeoutError && /may still be running/.test(error.message);
+    });
     const sent = JSON.parse(fakes[0]!.published.at(-1)!.payload) as { transaction: string };
+    assert.equal(timeout!.transaction, sent.transaction);
     fakes[0]!.deliver("zigbee2mqtt/bridge/response/networkmap", { status: "ok", data: {}, transaction: sent.transaction });
     assert.deepEqual(late.map((r) => r.transaction), [sent.transaction]);
   });

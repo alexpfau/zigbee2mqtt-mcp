@@ -21,6 +21,13 @@ const DEFAULT_EXPECTED_MS = 30_000;
 /** The shortest "ask again in", so a client polling on it does not hammer the server. */
 const MIN_ASK_AGAIN_MS = 10_000;
 
+/**
+ * How long a scan whose request timed out is assumed to keep running in
+ * Zigbee2MQTT, at least, unless its answer arrives first. Zigbee2MQTT does not
+ * cancel a scan, and a second one at the same time doubles the load on the mesh.
+ */
+const MIN_STUCK_MS = 10 * 60_000;
+
 // ------------------------------------------------------------------ raw shape
 
 /** The parts of Zigbee2MQTT's raw network map this server reads. */
@@ -76,7 +83,10 @@ export interface NodeSummary {
   friendly_name: string;
   ieee_address: string;
   type?: string;
-  /** End devices: the router they joined. Routers: their strongest neighbor. */
+  /**
+   * End devices: the router that lists them as a child, or null if none does.
+   * Routers: their strongest neighbor.
+   */
   parent: string | null;
   linkquality?: number;
   depth?: number;
@@ -133,11 +143,15 @@ export function summarizeNetworkMap(
         (e.source === address && e.relationship === NEIGHBOR_IS_CHILD) ||
         (e.target === address && e.relationship === NEIGHBOR_IS_PARENT),
     );
-    const viaParent = node.type === "Router" || coordinator ? undefined : strongest(asChild);
-    const link = viaParent ?? strongest(touching);
+    const relays = node.type === "Router" || coordinator;
+    // A router's mesh link is its strongest one. Anything else has a parent
+    // only if a router lists it as a child; being heard is not enough.
+    const link = relays ? strongest(touching) : strongest(asChild);
 
-    // The rows other routers keep about this node carry its own depth.
-    const depths = touching
+    // The rows routers keep about this node carry its own depth, and a stale
+    // child entry carries an old one, so an end device takes its parent's row.
+    const depthRows = relays ? touching : link ? [link] : [];
+    const depths = depthRows
       .filter((e) => e.source === address && e.depth !== undefined && e.depth < UNKNOWN_DEPTH)
       .map((e) => e.depth!);
 
@@ -207,8 +221,15 @@ interface Scan extends RunningScan {
 export interface ScanFailure {
   error: unknown;
   at: number;
-  /** No scan starts on its own before this, unless a call asks for a refresh. */
-  quietUntil: number;
+  /** A later scan succeeded; the failure is kept until a call has reported it. */
+  superseded?: boolean;
+  reported?: boolean;
+}
+
+/** A scan whose request timed out and that Zigbee2MQTT may still be running. */
+interface StuckScan {
+  transaction: string;
+  until: number;
 }
 
 export interface ScanRequest {
@@ -227,6 +248,8 @@ export interface ScanState {
   map?: StoredMap;
   running?: RunningScan;
   failure?: ScanFailure;
+  /** No scan starts before this, refresh included, unless the timed-out scan answers first. */
+  stuckUntil?: number;
 }
 
 export interface ScannerOptions {
@@ -238,6 +261,7 @@ export class NetworkMapScanner {
   private withRoutes: StoredMap | undefined;
   private running: Scan | undefined;
   private failure: ScanFailure | undefined;
+  private stuck: StuckScan | undefined;
   /** How long the last scan of each kind took, for the estimate. */
   private readonly lastDuration = new Map<boolean, number>();
   private readonly now: () => number;
@@ -247,9 +271,10 @@ export class NetworkMapScanner {
     { now = Date.now }: ScannerOptions = {},
   ) {
     this.now = now;
-    // A scan whose answer came after its request timed out, one started from
-    // Zigbee2MQTT's frontend, or one from another server on the same broker.
-    client.onUnclaimedResponse("networkmap", (response) => this.adopt(response));
+    // Every map is stored from here, in the order Zigbee2MQTT sent them: this
+    // server's own, a late answer to one that timed out, and one another
+    // client asked for, such as Zigbee2MQTT's frontend.
+    client.onResponse("networkmap", (response) => this.received(response));
   }
 
   async get(request: ScanRequest): Promise<ScanState> {
@@ -260,9 +285,17 @@ export class NetworkMapScanner {
     if (waitedOn) await within(waitedOn.done!, calledAt + request.waitMs - this.now());
 
     const map = this.fitting(request.routes) ?? this.newest();
+    const failure = this.failure;
+    if (failure) {
+      failure.reported = true;
+      if (failure.superseded) this.failure = undefined;
+    }
     // Nothing to show but the failure this call waited for: fail like any tool.
     if (!map && waitedOn?.error) throw waitedOn.error.value;
-    return { calledAt, now: this.now(), map, running: this.running, failure: this.failure };
+
+    const now = this.now();
+    const stuckUntil = this.stuck && now < this.stuck.until ? this.stuck.until : undefined;
+    return { calledAt, now, map, running: this.running, failure, stuckUntil };
   }
 
   private fitting(routes: boolean): StoredMap | undefined {
@@ -278,10 +311,10 @@ export class NetworkMapScanner {
   private startIfNeeded({ routes, refresh, timeoutMs }: ScanRequest): void {
     if (this.running) return;
     const now = this.now();
+    if (this.stuck && now < this.stuck.until) return;
     if (!refresh) {
       const map = this.fitting(routes);
       if (map && now - map.scannedAt <= STALE_AFTER_MS) return;
-      if (this.failure && now < this.failure.quietUntil) return;
     }
     this.start(routes, timeoutMs);
   }
@@ -294,19 +327,23 @@ export class NetworkMapScanner {
       try {
         const { devices } = await this.client.snapshot();
         scan.expectedMs = this.estimate(routes, devices as RawDevice[]);
-        const data = await this.client.request<{ routes?: unknown; value?: RawNetworkMap } | undefined>(
+        const data = await this.client.request<{ value?: RawNetworkMap } | undefined>(
           "networkmap",
           { type: "raw", routes },
           timeoutMs,
         );
+        // received() has stored the map already; only an answer without one is left to catch.
+        if (!Array.isArray(data?.value?.nodes)) {
+          throw new Error("Zigbee2MQTT answered the network map request without a map.");
+        }
         this.lastDuration.set(routes, this.now() - scan.startedAt);
-        this.store((data?.value ?? data) as RawNetworkMap, routes);
       } catch (error) {
         const at = this.now();
-        // The bridge may still be scanning; starting another would run two at once.
-        const quietUntil = error instanceof RequestTimeoutError ? at + timeoutMs : at;
         scan.error = { value: error };
-        this.failure = { error, at, quietUntil };
+        this.failure = { error, at };
+        if (error instanceof RequestTimeoutError) {
+          this.stuck = { transaction: error.transaction, until: at + Math.max(timeoutMs, MIN_STUCK_MS) };
+        }
       } finally {
         if (this.running === scan) this.running = undefined;
       }
@@ -321,18 +358,22 @@ export class NetworkMapScanner {
     return Math.max(1, queried.length) * MS_PER_NODE * (routes ? 2 : 1);
   }
 
-  private adopt(response: BridgeResponse): void {
+  private received(response: BridgeResponse): void {
     const data = response.data as { routes?: unknown; value?: RawNetworkMap } | undefined;
+    if (this.stuck && response.transaction === this.stuck.transaction) {
+      // The scan that timed out has finished after all, so another may start.
+      this.stuck = undefined;
+      if (response.status !== "ok") {
+        this.failure = { error: new Error(response.error ?? "Zigbee2MQTT could not map the network."), at: this.now() };
+      }
+    }
     // Graphviz and PlantUML maps are text, so this also keeps only raw ones.
     if (response.status !== "ok" || !Array.isArray(data?.value?.nodes)) return;
-    this.store(data.value, data.routes === true);
-  }
-
-  private store(value: RawNetworkMap, routes: boolean): void {
-    const map = { value, routes, scannedAt: this.now() };
-    if (routes) this.withRoutes = map;
+    const map = { value: data.value, routes: data.routes === true, scannedAt: this.now() };
+    if (map.routes) this.withRoutes = map;
     else this.plain = map;
-    this.failure = undefined;
+    if (this.failure?.reported) this.failure = undefined;
+    else if (this.failure) this.failure.superseded = true;
   }
 
   /** For the note: the running scan's estimate, or a default until it is known. */
@@ -386,7 +427,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 /** The tool's answer: the map's age and the scan's state, then the map itself. */
 export function presentNetworkMap(state: ScanState, options: PresentOptions): Record<string, unknown> {
-  const { map, running, failure, now, calledAt } = state;
+  const { map, running, failure, now, calledAt, stuckUntil } = state;
   const notes: string[] = [];
   const result: Record<string, unknown> = {
     note: "",
@@ -415,20 +456,24 @@ export function presentNetworkMap(state: ScanState, options: PresentOptions): Re
     if (options.routes && !running.routes) {
       notes.push("It scans without routes; call again with include_routes once it has finished to scan with routes.");
     }
-  } else if (map && map.scannedAt < calledAt) {
+  } else if (map && map.scannedAt < calledAt && stuckUntil === undefined) {
     notes.push("Pass refresh: true to scan again now; a scan slows the network while it runs.");
   }
 
   if (failure) {
     const message = options.scrub(String((failure.error as Error)?.message ?? failure.error));
     result.last_error = { message, at: iso(failure.at) };
-    notes.push(`The latest scan failed ${ago(now - failure.at)}: ${message}`);
-    if (failure.quietUntil > now) {
-      notes.push(
-        `Zigbee2MQTT may still be scanning; its map is used if it arrives. No new scan starts on its own ` +
-          `before ${iso(failure.quietUntil)}; refresh: true starts one now.`,
-      );
-    }
+    notes.push(
+      failure.superseded
+        ? `An earlier scan failed ${ago(now - failure.at)}: ${message} A later one succeeded.`
+        : `The latest scan failed ${ago(now - failure.at)}: ${message}`,
+    );
+  }
+  if (stuckUntil !== undefined) {
+    notes.push(
+      `A scan that timed out may still be running in Zigbee2MQTT, so no new scan starts, refresh included, ` +
+        `until it answers or until ${iso(stuckUntil)} at the latest. Its map is used if it arrives.`,
+    );
   }
 
   let body: Record<string, unknown> = {};
