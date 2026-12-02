@@ -40,6 +40,8 @@ export interface ToolDef {
   annotations: ToolAnnotations;
   /** Allows the tool to run when configuration is missing, to report on it. */
   runsUnconfigured?: boolean;
+  /** How to narrow this tool's answer when it is cut at MAX_RESULT_BYTES, if a limit does not do it. */
+  narrowHint?: string;
   inputSchema: {
     type: "object";
     properties: Record<string, unknown>;
@@ -482,15 +484,24 @@ const readTools: ToolDef[] = [
     tier: "read",
     annotations: readOnly("Map mesh topology"),
     description:
-      "Return the Zigbee mesh topology: each device's parent (for routers, its strongest neighbor), link quality, " +
-      "depth and neighbor count, plus orphaned, weakly attached and unresponsive devices. Zigbee2MQTT's scan " +
-      "takes seconds to minutes and slows the network while it runs, so it runs in the background, one at a " +
-      "time: the call waits up to wait_seconds, then answers with the newest finished map and its age. A scan " +
-      "starts when there is no map, the map is over an hour old, or refresh is set. If the answer says a scan " +
-      "is running, call again after ask_again_in_seconds. Prefer z2m_health_report or z2m_list_devices when " +
-      "you only need per-device link quality. Returns {note, scanned_at, age_seconds, includes_routes, scan?, " +
-      "last_error?, total_nodes, orphans, weak, scan_failed, unknown_neighbors, nodes[]}, or the graph under " +
-      "map when raw is set.",
+      "Return the Zigbee mesh topology: each device's parent, link quality, depth and neighbor count, plus " +
+      "orphaned, weakly attached and unresponsive devices. An end device's parent is the router that lists it " +
+      "as a child; a router's is its strongest link to another router or the coordinator, never an end device, " +
+      "and null without one. orphans lists devices no router lists; while routers are in scan_failed, devices " +
+      "without links may be their children and are listed under unconfirmed_orphans instead. Pass device to " +
+      "get only that device and its neighbors, with links[]: every neighbor-table row that names it, seen from " +
+      "the device; use it to trace one device's path, or when the whole map is too large. Zigbee2MQTT's scan " +
+      "takes seconds to minutes (longer for each router that does not answer) and slows the network while it " +
+      "runs, so it runs in the background, one at a time: the call waits up to wait_seconds, then answers with " +
+      "the newest finished map and its age. A scan starts when there is no map, the map is over an hour old, " +
+      "or refresh is set. If the answer says a scan is running, call again after ask_again_in_seconds; " +
+      "scan.overdue_seconds means it has run past its estimate. Prefer z2m_health_report or z2m_list_devices " +
+      "when you only need per-device link quality. Returns {note, scanned_at, age_seconds, includes_routes, " +
+      "scan?, last_error?, total_nodes, orphans, unconfirmed_orphans, weak, scan_failed, unknown_neighbors, " +
+      "device?, links?, nodes[]}, or the graph under map when raw is set.",
+    narrowHint:
+      "Narrow the query: pass device for one device and its neighbors, leave raw off for the summary, or lower " +
+      "max_nodes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -506,12 +517,22 @@ const readTools: ToolDef[] = [
         },
         include_routes: {
           type: "boolean",
-          description: "Scan routing tables too, which takes about twice as long. Default false.",
+          description:
+            "Scan routing tables too. Barely slower while routers answer, but each one that does not costs " +
+            "about twice as long. Default false.",
+        },
+        device: {
+          ...DEVICE_ID,
+          description:
+            "Only this device (friendly_name or ieee_address) and its neighbors, with its links seen from it. " +
+            "Works with raw too.",
         },
         raw: { type: "boolean", description: "Return the unsummarized graph under map. Default false." },
         timeout_ms: {
           type: "number",
-          description: "Give up on a scan this call starts after this long. Default 600000 (10 minutes).",
+          description:
+            "Give up on a scan this call starts after this long. Default: as long as the scan takes if no " +
+            "router answers, from 600000 (10 minutes) up to 1800000 (30 minutes) on a large mesh.",
         },
         max_nodes: { type: "number", description: "Cap the nodes returned. Default 200." },
       },
@@ -522,11 +543,16 @@ const readTools: ToolDef[] = [
         routes,
         refresh: args.refresh === true,
         waitMs: num(args, "wait_seconds", { min: 0, max: 600, fallback: 20 }) * 1000,
-        timeoutMs: num(args, "timeout_ms", { min: 1_000, max: 1_800_000, fallback: 600_000 }),
+        // Left out, the scanner sizes it to the mesh.
+        timeoutMs:
+          args.timeout_ms === undefined || args.timeout_ms === ""
+            ? undefined
+            : num(args, "timeout_ms", { min: 1_000, max: 1_800_000 }),
       });
       return presentNetworkMap(state, {
         routes,
         raw: args.raw === true,
+        device: args.device ? String(args.device) : undefined,
         maxNodes: num(args, "max_nodes", { min: 1, max: 1000, fallback: 200 }),
         weakLinkThreshold: ctx.config.weakLinkThreshold,
         scrub: (message) => scrubSecrets(message, ctx.config),

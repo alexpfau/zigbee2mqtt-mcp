@@ -312,6 +312,23 @@ With **Watchdog** on, Home Assistant restarts the app when its health check
 fails, which happens when the server stops answering. The log shows what
 happened before the restart.
 
+### The network map is slow, or lists unconfirmed orphans
+
+Zigbee2MQTT maps the mesh by asking every router in turn. A router that
+doesn't answer holds the scan up for up to half a minute, or a minute with
+routes, so on a large mesh a scan can take many minutes. While it runs past
+its estimate, the answer says so (`scan.overdue_seconds`) and asks less often;
+the app waits for it for up to 30 minutes.
+
+Routers that didn't answer are listed under `scan_failed`. Their children have
+no links in the map, so they're listed under `unconfirmed_orphans` rather than
+`orphans`. Map again later, and check those routers' power and placement if
+they keep failing.
+
+To follow one device's path, ask for that device: the map's `device` option
+returns only the device, its neighbors and its links. The whole map of a
+larger mesh, especially with routes, is more than one answer can hold.
+
 ### I lost the URL
 
 Restart the app and read it from the log, or set

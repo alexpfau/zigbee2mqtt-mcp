@@ -185,7 +185,7 @@ Opt in to the destructive tier only when you want it:
 | `z2m_list_devices` | Filter and sort devices by type, availability, link quality, battery, pending update |
 | `z2m_get_device` | Exposes, settable options, endpoints, bindings, configured reportings, current state |
 | `z2m_health_report` | Whole-estate audit in one call. `totals.affected_devices` counts devices with an issue; `totals.issue_count` counts findings, so one device can add several |
-| `z2m_network_map` | Mesh topology: each device's parent, link quality and depth, plus orphans, weak links and routers that did not answer. Scans in the background and answers with the newest map and its age; see [Network map](#network-map) |
+| `z2m_network_map` | Mesh topology: each device's parent, link quality and depth, plus orphans, weak links and routers that did not answer, for the whole mesh or one device and its links. Scans in the background and answers with the newest map and its age; see [Network map](#network-map) |
 | `z2m_list_groups` | Groups, members and scenes |
 | `z2m_get_logs` | Bridge logs and lifecycle events, buffered or watched live |
 | `z2m_coordinator_check` | Routers missing from the coordinator's memory (Texas Instruments adapters only) |
@@ -205,8 +205,16 @@ Zigbee2MQTT maps the mesh by querying every router in turn. That takes from seco
 - A call waits up to `wait_seconds` (default 20) for the scan, then answers with the newest finished map, `scanned_at` and `age_seconds`. If the scan is still running, `scan.ask_again_in_seconds` says when to call again.
 - A map is reused for an hour. After that, or with `refresh: true`, the next call starts a new scan.
 - Only one scan runs at a time, however many calls or clients ask. Once this server has been asked for a map, a raw map that another client requests, such as Zigbee2MQTT's frontend, updates it too.
-- A failed scan shows up as `last_error` on later calls, at least once even if a newer scan succeeds. Zigbee2MQTT keeps scanning after a request times out, so after a timeout no new scan starts, `refresh` included, until Zigbee2MQTT answers that request or `timeout_ms` has passed again (at least 10 minutes). Its late map is used when it arrives.
+- Zigbee2MQTT pauses a second before each router, and a router that does not answer costs up to half a minute more, a minute with routes. The first scan's estimate adds a timeout for each request the newest map says a node did not answer; later scans use how long the last one took. Once a scan runs past its estimate, `scan.overdue_seconds` says by how much, and `ask_again_in_seconds` grows to a quarter of the time it has run, up to a minute.
+- `timeout_ms` defaults to how long the scan would take if no router answered, from 10 minutes up to 30 on a large mesh; `scan.times_out_at` says when it runs out.
+- A failed scan shows up as `last_error` on later calls, at least once even if a newer scan succeeds. Zigbee2MQTT keeps scanning after a request times out, so after a timeout no new scan starts, `refresh` included, until Zigbee2MQTT answers that request, or until no node could still be holding it up (counted from the scan's start, an hour at most), and for at least 10 minutes after the timeout. Its late map is used when it arrives.
 - The map lives in memory and is gone after a restart.
+
+Reading the summary:
+
+- An end device's `parent` is the router that lists it as a child. A router's is its strongest link to another router or the coordinator, never one of its end devices, and `null` if it has none.
+- `orphans` are devices no router lists. A router in `scan_failed` that did not send its neighbor table leaves its children without links, so while one is there, devices without links are listed under `unconfirmed_orphans` instead.
+- `device` cuts the answer to one device and its neighbors; `scan_failed` stays whole. `links` then lists every neighbor-table row that names the device, seen from it: `neighbor_is` (`parent`, `child`, `sibling` or `unrelated`), `linkquality`, `listed_by` (whose table the row is in) and `route_count`. With `raw`, the graph keeps the same nodes and rows. If the map does not have the device while a new scan runs, the answer says so and asks you to call again. Use it to trace one device's path, and on any mesh large enough that the whole graph passes the 100,000-character limit of an answer: a 50-device mesh with routes already does.
 
 ## Data availability caveats
 

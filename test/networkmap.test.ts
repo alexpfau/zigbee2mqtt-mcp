@@ -5,6 +5,8 @@ import type { RawDevice } from "../src/devices.js";
 import {
   NetworkMapScanner,
   STALE_AFTER_MS,
+  filterRawMap,
+  findMapNode,
   networkMapScanner,
   presentNetworkMap,
   summarizeNetworkMap,
@@ -72,6 +74,14 @@ class FakeClient {
 
 const MAP: RawNetworkMap = { nodes: [{ ieeeAddr: "0xc", friendlyName: "Coordinator", type: "Coordinator" }], links: [] };
 const OTHER_MAP: RawNetworkMap = { nodes: [{ ieeeAddr: "0x1", friendlyName: "R1", type: "Router" }], links: [] };
+
+/** A device list with the coordinator and `routers` enabled routers, plus a disabled router and an end device. */
+const mesh = (routers: number): RawDevice[] => [
+  { ieee_address: "0xc", type: "Coordinator", friendly_name: "Coordinator" },
+  ...Array.from({ length: routers }, (_, i) => ({ ieee_address: `0x${i + 1}`, type: "Router", friendly_name: `R${i + 1}` })),
+  { ieee_address: "0xd", type: "Router", friendly_name: "Off", disabled: true },
+  { ieee_address: "0xe", type: "EndDevice", friendly_name: "E1" },
+];
 
 /** Lets queued promise callbacks run, such as the scan reaching its request. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -244,20 +254,59 @@ describe("network map scanner", () => {
     assert.match(String((state.failure?.error as Error)?.message), /Failed to execute LQI/);
   });
 
-  it("gives up on a timed-out scan after timeout_ms, ten minutes at least", async () => {
-    for (const [timeoutMs, waitMs] of [
-      [5_000, 10 * 60_000],
-      [20 * 60_000, 20 * 60_000],
-    ] as const) {
+  it("gives up on a timed-out scan once no node could still hold it up, an hour at most, ten minutes after the timeout at least", async () => {
+    // [routers, routes, timeout_ms, how long after the start the request times out, block from the timeout]
+    const cases: [number, boolean, number | undefined, number, number][] = [
+      // Three nodes take 108 s at worst, so ten minutes after the timeout, however long timeout_ms was.
+      [2, false, 5_000, 5_000, 10 * 60_000],
+      [2, false, 20 * 60_000, 20 * 60_000, 10 * 60_000],
+      // 41 nodes take 1,476 s at worst without routes, which is also the default timeout.
+      [40, false, undefined, 1_476_000, 10 * 60_000],
+      [40, false, 5_000, 5_000, 1_476_000 - 5_000],
+      // 2,911 s with routes; the default timeout stops at 30 minutes, and the block ends at the worst case.
+      [40, true, undefined, 30 * 60_000, 2_911_000 - 30 * 60_000],
+      [40, true, 5_000, 5_000, 2_911_000 - 5_000],
+      // 101 nodes would take two hours with routes: no scan is waited for longer than an hour.
+      [100, true, 5_000, 5_000, 60 * 60_000 - 5_000],
+      [100, true, undefined, 30 * 60_000, 30 * 60_000],
+    ];
+    for (const [routers, routes, timeoutMs, timesOutAfter, blockMs] of cases) {
+      const label = `${routers} routers${routes ? " with routes" : ""}, timeout_ms ${timeoutMs ?? "default"}`;
       const { fake, clock, get, timeOut } = setup();
-      await get({ timeoutMs });
+      fake.devices = mesh(routers);
+      await get({ routes, timeoutMs });
+      await settle();
+      assert.equal(fake.requests[0]!.timeoutMs, timeoutMs ?? timesOutAfter, `${label}: wrong timeout`);
+      clock.t += timesOutAfter;
       await timeOut();
-      clock.t += waitMs - 1;
-      await get();
-      assert.equal(fake.requests.length, 1, `a scan started ${waitMs - 1} ms after a ${timeoutMs} ms timeout`);
+      clock.t += blockMs - 1;
+      await get({ routes });
+      assert.equal(fake.requests.length, 1, `${label}: a scan started ${blockMs - 1} ms after the timeout`);
       clock.t += 1;
-      await get();
-      assert.equal(fake.requests.length, 2, `no scan started ${waitMs} ms after a ${timeoutMs} ms timeout`);
+      await get({ routes });
+      assert.equal(fake.requests.length, 2, `${label}: no scan started ${blockMs} ms after the timeout`);
+    }
+  });
+
+  it("sizes the default timeout to the scan if no router answers, between ten and thirty minutes", async () => {
+    // Zigbee2MQTT also queries devices of unknown type, but not Green Power devices.
+    const extras: RawDevice[] = [
+      { ieee_address: "0xu", type: "Unknown", friendly_name: "Not interviewed" },
+      { ieee_address: "0xg", type: "GreenPower", friendly_name: "Switch" },
+    ];
+    for (const [routers, routes, timeoutMs] of [
+      [2, false, 10 * 60_000],
+      [2, true, 10 * 60_000],
+      [20, true, 22 * 71_000],
+      [40, false, 42 * 36_000],
+      [40, true, 30 * 60_000],
+    ] as const) {
+      const { fake, clock, get } = setup();
+      fake.devices = [...mesh(routers), ...extras];
+      await get({ routes, timeoutMs: undefined });
+      await settle();
+      assert.equal(fake.requests[0]!.timeoutMs, timeoutMs, `${routers} routers${routes ? " with routes" : ""}`);
+      assert.equal((await get()).running!.timesOutAt, clock.t + timeoutMs, "the answer does not say when it times out");
     }
   });
 
@@ -323,7 +372,39 @@ describe("network map scanner", () => {
     const withRoutes = new NetworkMapScanner(new FakeClient().client, { now: () => clock.t });
     const state = await withRoutes.get({ routes: true, refresh: false, waitMs: 0, timeoutMs: 1_000 });
     await settle();
-    assert.equal(state.running!.expectedMs, 2 * 3 * 1_500, "routes double the estimate");
+    assert.equal(state.running!.expectedMs, 3 * 1_500, "routes cost nodes that answer next to nothing");
+  });
+
+  it("adds a timeout per request for each node the newest map says did not answer", async () => {
+    const failed = (count: number, failure = "lqi") =>
+      Array.from({ length: count }, (_, i) => ({ ieeeAddr: `0x${failure}${i}`, type: "Router", failed: [failure] }));
+    const { clock, get, answer } = setup();
+    await get();
+    await answer({ nodes: [...failed(1), ...failed(1, "routingTable")] });
+    clock.t += 1_000;
+    await get({ routes: true });
+    await settle();
+    assert.equal(
+      (await get({ routes: true })).running!.expectedMs,
+      3 * 1_500 + 3 * 35_000,
+      "with routes, a node that did not list its neighbors costs two timeouts, one that only lacked routes one",
+    );
+
+    const plain = setup();
+    plain.fake.broadcast({ status: "ok", data: { type: "raw", routes: true, value: { nodes: failed(2, "routingTable") } } });
+    await plain.get({ refresh: true });
+    await settle();
+    assert.equal((await plain.get()).running!.expectedMs, 3 * 1_500, "routing tables cost a scan without routes");
+
+    const other = setup();
+    other.fake.broadcast({ status: "ok", data: { type: "raw", routes: true, value: { nodes: failed(5) } } });
+    await other.get({ refresh: true });
+    await settle();
+    assert.equal(
+      (await other.get()).running!.expectedMs,
+      3 * 1_500 + 3 * 35_000,
+      "more nodes counted as silent than are queried",
+    );
   });
 
   it("keeps one scanner per MQTT client", () => {
@@ -412,12 +493,23 @@ describe("network map summary", () => {
     assert.equal(far.neighbour_count, 1);
   });
 
-  it("lists only devices that no router lists as orphans", () => {
+  it("lists devices with no links as unconfirmed orphans while a router did not list its neighbors", () => {
     const summary = summarize();
+    assert.deepEqual(summary.orphans, [], "a device that may be Garage Plug's child was called an orphan");
+    assert.deepEqual(
+      summary.unconfirmed_orphans.map((n) => n.friendly_name),
+      ["Lost Sensor"],
+    );
+  });
+
+  it("lists devices that no router lists as orphans when every router answered", () => {
+    const answered = { ...MESH, nodes: MESH.nodes!.map((n) => ({ ...n, failed: [] })) };
+    const summary = summarize(answered);
     assert.deepEqual(
       summary.orphans.map((n) => n.friendly_name),
       ["Lost Sensor"],
     );
+    assert.deepEqual(summary.unconfirmed_orphans, []);
   });
 
   it("names a router's strongest neighbor in either direction, and its own depth", () => {
@@ -466,10 +558,200 @@ describe("network map summary", () => {
     assert.equal(summary.node_count, 2);
     assert.match(summary.truncated!, /2 of 8 nodes/);
     assert.deepEqual(
-      summary.orphans.map((n) => n.friendly_name),
+      summary.unconfirmed_orphans.map((n) => n.friendly_name),
       ["Lost Sensor"],
     );
     assert.equal(summarize().truncated, undefined, "nothing was capped, so no notice belongs here");
+  });
+});
+
+describe("network map summary: routers", () => {
+  // Shaped like the reports in #23: a router's rows about its own end devices
+  // can be stronger than any link it has to another router.
+  const R4 = "0x0017880100000004";
+  const ROUTERS: RawNetworkMap = {
+    nodes: [
+      { ieeeAddr: C, friendlyName: "Coordinator", type: "Coordinator", failed: [] },
+      { ieeeAddr: R1, friendlyName: "USB Plug", type: "Router", failed: [] },
+      { ieeeAddr: R2, friendlyName: "Lamp", type: "Router", failed: [] },
+      { ieeeAddr: R3, friendlyName: "Shed Plug", type: "Router", failed: [] },
+      { ieeeAddr: R4, friendlyName: "Attic Plug", type: "Router", failed: [] },
+      { ieeeAddr: E1, friendlyName: "Button", type: "EndDevice" },
+      { ieeeAddr: E2, friendlyName: "Contact Sensor", type: "EndDevice" },
+      { ieeeAddr: E3, friendlyName: "Shed Sensor", type: "EndDevice" },
+    ],
+    links: [
+      link(E1, R1, 1, 255, 2),
+      link(R1, R2, 2, 120, 15),
+      link(R1, C, 2, 90, 1),
+      link(E2, R2, 1, 227, 2),
+      link(R2, C, 2, 150, 1),
+      // The coordinator's own child, stronger than any router it hears.
+      link(E3, C, 1, 250, 1),
+      // Shed Plug knows only its end device; nothing lists it.
+      link(E3, R3, 3, 255, 15),
+      // Attic Plug is listed by the coordinator only.
+      link(R4, C, 2, 60, 1),
+      link(E2, R4, 3, 240, 15),
+    ],
+  };
+  const summary = summarize(ROUTERS);
+
+  it("names a router's strongest link to another router or the coordinator, never one of its end devices", () => {
+    assert.equal(node(summary, "USB Plug").parent, "Lamp", "an end device was taken for a router's parent");
+    assert.equal(node(summary, "USB Plug").linkquality, 120);
+    assert.equal(node(summary, "Lamp").parent, "Coordinator");
+    assert.equal(node(summary, "Lamp").linkquality, 150);
+    assert.equal(node(summary, "Attic Plug").parent, "Coordinator", "a device it only hears was taken for its parent");
+    assert.equal(node(summary, "Coordinator").linkquality, 150, "the coordinator's link quality came from an end device");
+  });
+
+  it("gives a router with only end-device links no parent, and does not call it an orphan", () => {
+    const shed = node(summary, "Shed Plug");
+    assert.equal(shed.parent, null);
+    assert.equal(shed.linkquality, undefined);
+    assert.equal(shed.neighbour_count, 1);
+    assert.deepEqual(summary.orphans, []);
+    assert.deepEqual(summary.weak, [], "a router without a parent was listed as weak");
+  });
+
+  it("leaves end devices' parents as they were", () => {
+    assert.equal(node(summary, "Button").parent, "USB Plug");
+    assert.equal(node(summary, "Contact Sensor").parent, "Lamp");
+    assert.equal(node(summary, "Contact Sensor").linkquality, 227);
+    assert.equal(node(summary, "Shed Sensor").parent, "Coordinator");
+  });
+});
+
+describe("network map summary: routers that did not answer", () => {
+  const nodes = (failed: Record<string, string[]>): RawNetworkMap => ({
+    nodes: [
+      { ieeeAddr: C, friendlyName: "Coordinator", type: "Coordinator", failed: failed[C] ?? [] },
+      { ieeeAddr: R1, friendlyName: "Hall Plug", type: "Router", failed: failed[R1] ?? [] },
+      { ieeeAddr: R2, friendlyName: "Kitchen Plug", type: "Router", failed: failed[R2] ?? [] },
+      { ieeeAddr: E1, friendlyName: "Hall Sensor", type: "EndDevice" },
+    ],
+    links: [link(R2, C, 2, 100, 1)],
+  });
+  const names = (list: { friendly_name: string }[]) => list.map((n) => n.friendly_name);
+
+  it("keeps a router that is the only one not to answer as an orphan when nothing lists it", () => {
+    const summary = summarize(nodes({ [R1]: ["lqi"] }));
+    assert.deepEqual(names(summary.orphans), ["Hall Plug"]);
+    assert.deepEqual(names(summary.unconfirmed_orphans), ["Hall Sensor"]);
+  });
+
+  it("lists every device without links as unconfirmed while another router did not answer", () => {
+    const summary = summarize(nodes({ [R1]: ["lqi"], [R2]: ["lqi", "routingTable"] }));
+    assert.deepEqual(names(summary.orphans), []);
+    assert.deepEqual(names(summary.unconfirmed_orphans), ["Hall Plug", "Hall Sensor"]);
+  });
+
+  it("counts the coordinator not answering", () => {
+    const summary = summarize(nodes({ [C]: ["lqi"] }));
+    assert.deepEqual(names(summary.unconfirmed_orphans), ["Hall Plug", "Hall Sensor"]);
+  });
+
+  it("confirms orphans when routers only failed to send their routing tables", () => {
+    const summary = summarize(nodes({ [R2]: ["routingTable"] }));
+    assert.deepEqual(names(summary.orphans), ["Hall Plug", "Hall Sensor"]);
+    assert.deepEqual(summary.unconfirmed_orphans, []);
+    assert.equal(summary.scan_failed.length, 1);
+  });
+});
+
+describe("network map summary: one device", () => {
+  const forDevice = (id: string, maxNodes = 200) =>
+    summarizeNetworkMap(MESH, { maxNodes, weakLinkThreshold: 30, device: findMapNode(MESH, id) });
+
+  it("keeps the device and its neighbors, and lists its rows as seen from the device", () => {
+    const summary = forDevice("hall sensor");
+    assert.equal(summary.device?.friendly_name, "Hall Sensor");
+    assert.equal(summary.device?.parent, "Hall Plug");
+    assert.deepEqual(
+      summary.nodes.map((n) => n.friendly_name),
+      ["Hall Plug", "Hall Sensor"],
+    );
+    assert.deepEqual(summary.links, [
+      {
+        neighbor: "Hall Plug",
+        ieee_address: R1,
+        neighbor_is: "parent",
+        linkquality: 150,
+        listed_by: "Hall Plug",
+        route_count: 0,
+      },
+    ]);
+    assert.equal(summary.total_nodes, 8, "the map's size was replaced by the device's");
+    assert.equal(summary.link_count, 11);
+  });
+
+  it("reads rows in both directions for a router", () => {
+    const summary = forDevice(R1);
+    const row = (neighbor: string, listedBy: string) =>
+      summary.links!.find((l) => l.neighbor === neighbor && l.listed_by === listedBy);
+    assert.equal(summary.links!.length, 8);
+    assert.equal(row("Coordinator", "Hall Plug")?.neighbor_is, "parent");
+    assert.equal(row("Coordinator", "Coordinator")?.neighbor_is, "sibling");
+    assert.equal(row("Hall Sensor", "Hall Plug")?.neighbor_is, "child");
+    assert.equal(row("Far Sensor", "Hall Plug")?.neighbor_is, "unrelated");
+    assert.equal(row("Kitchen Plug", "Hall Plug")?.route_count, 2);
+    assert.equal(row("Kitchen Plug", "Kitchen Plug")?.route_count, 1);
+    assert.deepEqual(
+      summary.nodes.map((n) => n.friendly_name),
+      ["Coordinator", "Hall Plug", "Kitchen Plug", "Garage Plug", "Hall Sensor", "Kitchen Sensor", "Far Sensor"],
+    );
+    assert.deepEqual(summary.scan_failed.map((n) => n.friendly_name), ["Garage Plug"]);
+    assert.deepEqual(summary.weak.map((n) => n.friendly_name), ["Kitchen Sensor"]);
+    assert.deepEqual(summary.unknown_neighbors, [], "an address Hall Plug never named was kept");
+    assert.deepEqual(summary.unconfirmed_orphans, [], "a device that is not a neighbor was kept");
+  });
+
+  it("turns parent and child around when the neighbor's table lists the device", () => {
+    const summary = forDevice("Kitchen Sensor");
+    const coordinator = summary.links!.find((l) => l.neighbor === "Coordinator")!;
+    assert.equal(coordinator.neighbor_is, "parent");
+    assert.equal(coordinator.listed_by, "Coordinator");
+    const plug = forDevice("Kitchen Plug").links!.find((l) => l.neighbor === "Kitchen Sensor")!;
+    assert.equal(plug.neighbor_is, "child");
+  });
+
+  it("caps the device's neighbors at max_nodes", () => {
+    const summary = forDevice(R1, 3);
+    assert.equal(summary.node_count, 3);
+    assert.match(summary.truncated!, /3 of 7 nodes/);
+  });
+
+  it("keeps every router that did not answer, to explain an unconfirmed orphan", () => {
+    const summary = forDevice("Lost Sensor");
+    assert.deepEqual(summary.nodes.map((n) => n.friendly_name), ["Lost Sensor"]);
+    assert.deepEqual(summary.links, []);
+    assert.deepEqual(summary.unconfirmed_orphans.map((n) => n.friendly_name), ["Lost Sensor"]);
+    assert.deepEqual(summary.scan_failed.map((n) => n.friendly_name), ["Garage Plug"]);
+  });
+
+  it("traces an address that only routers report", () => {
+    const summary = forDevice(GONE.toUpperCase().replace("0X", "0x"));
+    assert.equal(summary.device?.friendly_name, GONE);
+    assert.equal(summary.device?.parent, "Kitchen Plug");
+    assert.deepEqual(summary.unknown_neighbors, [{ ieee_address: GONE, seen_by: ["Kitchen Plug"] }]);
+  });
+
+  it("matches a unique part of a name, and refuses an ambiguous or unknown one", () => {
+    assert.equal(findMapNode(MESH, "garage"), R3);
+    assert.equal(findMapNode(MESH, " HALL PLUG "), R1);
+    assert.throws(() => findMapNode(MESH, "Plug"), /matches 3 devices in the network map: Hall Plug, Kitchen Plug/);
+    assert.throws(() => findMapNode(MESH, "Porch"), /No device in the network map matches 'Porch'/);
+    assert.throws(() => findMapNode(MESH, " "), /device must be/);
+  });
+
+  it("cuts the raw graph to the device, its neighbors and its rows", () => {
+    const raw = filterRawMap(MESH, E2);
+    assert.deepEqual(
+      raw.nodes!.map((n) => n.friendlyName),
+      ["Coordinator", "Hall Plug", "Kitchen Plug", "Kitchen Sensor"],
+    );
+    assert.deepEqual(raw.links, [MESH.links![6], MESH.links![7], MESH.links![8]]);
   });
 });
 
@@ -506,12 +788,55 @@ describe("network map answer", () => {
   it("never asks to call again sooner than in ten seconds", () => {
     const now = 10_000_000;
     const out = presentNetworkMap(
-      { calledAt: now, now, running: { routes: false, startedAt: now - 60_000, expectedMs: 45_000 } },
+      { calledAt: now, now, running: { routes: false, startedAt: now - 40_000, expectedMs: 45_000 } },
       options,
     ) as any;
     assert.equal(out.scan.ask_again_in_seconds, 10);
     assert.equal(out.scanned_at, null);
     assert.equal(out.nodes, undefined);
+  });
+
+  it("is not overdue at its estimate", () => {
+    const now = 10_000_000;
+    const out = presentNetworkMap(
+      { calledAt: now, now, running: { routes: false, startedAt: now - 45_000, expectedMs: 45_000 } },
+      options,
+    ) as any;
+    assert.equal(out.scan.overdue_seconds, undefined);
+    assert.equal(out.scan.ask_again_in_seconds, 10);
+    assert.doesNotMatch(out.note, /longer/);
+  });
+
+  it("says when a scan has run past its estimate, and asks less often the longer it runs", () => {
+    const now = 10_000_000;
+    const running = (elapsedMs: number) =>
+      presentNetworkMap(
+        {
+          calledAt: now,
+          now,
+          running: { routes: true, startedAt: now - elapsedMs, expectedMs: 129_000, timesOutAt: now + 600_000 },
+        },
+        options,
+      ) as any;
+    const out = running(300_000);
+    assert.equal(out.scan.expected_seconds, 129);
+    assert.equal(out.scan.overdue_seconds, 171);
+    assert.equal(out.scan.times_out_at, new Date(now + 600_000).toISOString());
+    assert.equal(out.scan.ask_again_in_seconds, 60, "an overdue scan was polled more than once a minute");
+    assert.match(out.note, /expected to take about 129 seconds and has run 3 minutes longer/);
+    assert.match(out.note, /router that does not answer/);
+    assert.match(out.note, new RegExp(`waits for it until ${new Date(now + 600_000).toISOString()}`));
+    assert.match(out.note, /Call again in about 60 seconds/);
+    assert.equal(running(140_000).scan.ask_again_in_seconds, 35, "a quarter of the time it has run");
+    assert.equal(running(130_000).scan.ask_again_in_seconds, 33);
+    const early = presentNetworkMap(
+      { calledAt: now, now, running: { routes: false, startedAt: now - 31_000, expectedMs: 30_000 } },
+      options,
+    ) as any;
+    assert.equal(early.scan.overdue_seconds, 1);
+    assert.equal(early.scan.ask_again_in_seconds, 10, "an overdue scan was polled more than every ten seconds");
+    assert.equal(early.scan.times_out_at, undefined, "a time-out was given before the request was sent");
+    assert.doesNotMatch(early.note, /waits for it until/);
   });
 
   it("returns the unsummarized graph under map when raw is set", () => {
@@ -522,6 +847,75 @@ describe("network map answer", () => {
     ) as any;
     assert.deepEqual(out.map, MESH);
     assert.equal(out.nodes, undefined);
+  });
+
+  it("cuts the answer to one device in the summary and the raw graph", () => {
+    const now = 10_000_000;
+    const state = { calledAt: now, now, map: { value: MESH, routes: false, scannedAt: now } };
+    const summary = presentNetworkMap(state, { ...options, device: "Hall Sensor" }) as any;
+    assert.equal(summary.device.friendly_name, "Hall Sensor");
+    assert.equal(summary.links.length, 1);
+    assert.equal(summary.node_count, 2);
+    assert.match(summary.note, /Showing Hall Sensor and the 1 row that names it/);
+    const raw = presentNetworkMap(state, { ...options, raw: true, device: "kitchen sensor" }) as any;
+    assert.deepEqual(raw.map, filterRawMap(MESH, E2));
+    assert.match(raw.note, /Showing Kitchen Sensor and the 3 rows that name it/);
+    assert.throws(() => presentNetworkMap(state, { ...options, device: "Porch" }), /No device in the network map/);
+  });
+
+  it("waits for a running scan before failing on a device the map does not have", () => {
+    const now = 10_000_000;
+    const out = presentNetworkMap(
+      {
+        calledAt: now,
+        now,
+        map: { value: MESH, routes: false, scannedAt: now - 60_000 },
+        running: { routes: false, startedAt: now, expectedMs: 4_500 },
+      },
+      { ...options, device: "Porch" },
+    ) as any;
+    assert.match(out.note, /No device in the network map matches 'Porch'.* Call again once the running scan has finished/);
+    assert.equal(out.scan.ask_again_in_seconds, 10);
+    assert.equal(out.nodes, undefined, "the whole map came back for a device it does not have");
+    assert.equal(out.map, undefined);
+    for (const [id, error] of [
+      [" ", /device must be/],
+      ["Plug", /matches 3 devices/],
+    ] as const) {
+      assert.throws(
+        () =>
+          presentNetworkMap(
+            {
+              calledAt: now,
+              now,
+              map: { value: MESH, routes: false, scannedAt: now - 60_000 },
+              running: { routes: false, startedAt: now, expectedMs: 4_500 },
+            },
+            { ...options, device: id },
+          ),
+        error,
+        `a running scan cannot fix '${id}'`,
+      );
+    }
+  });
+
+  it("answers without a map, and without complaint, when a device is asked for before one exists", () => {
+    const now = 10_000_000;
+    const out = presentNetworkMap(
+      { calledAt: now, now, running: { routes: false, startedAt: now, expectedMs: 4_500 } },
+      { ...options, device: "Porch" },
+    ) as any;
+    assert.equal(out.scanned_at, null);
+    assert.match(out.note, /^No map yet/);
+  });
+
+  it("says why devices are unconfirmed orphans, only when there are some", () => {
+    const now = 10_000_000;
+    const note = (value: RawNetworkMap) =>
+      (presentNetworkMap({ calledAt: now, now, map: { value, routes: false, scannedAt: now } }, options) as any).note;
+    assert.match(note(MESH), /did not list their neighbors, so the devices in unconfirmed_orphans/);
+    const routingOnly = { ...MESH, nodes: MESH.nodes!.map((n) => (n.failed?.length ? { ...n, failed: ["routingTable"] } : n)) };
+    assert.doesNotMatch(note(routingOnly), /unconfirmed_orphans/);
   });
 
   it("says when no scan can start while a timed-out one may still run", () => {
@@ -546,7 +940,30 @@ describe("z2m_network_map", () => {
     const out = (await pending) as any;
     assert.equal(fake.requests[0]!.timeoutMs, 600_000);
     assert.equal(out.age_seconds, 0);
-    assert.equal(out.orphans.length, 1);
+    assert.equal(out.unconfirmed_orphans.length, 1);
+  });
+
+  it("sizes the timeout to the mesh unless timeout_ms is given, and passes device on", async () => {
+    const ctx = (fake: FakeClient) => ({ client: fake.client, config: config() });
+    const sized = new FakeClient();
+    sized.devices = mesh(40);
+    void tool.handler({ timeout_ms: "", wait_seconds: 0 }, ctx(sized));
+    await settle();
+    assert.equal(sized.requests[0]!.timeoutMs, 41 * 36_000);
+    const given = new FakeClient();
+    given.devices = mesh(40);
+    void tool.handler({ timeout_ms: 5_000, wait_seconds: 0 }, ctx(given));
+    await settle();
+    assert.equal(given.requests[0]!.timeoutMs, 5_000);
+    const pending = tool.handler({ device: "Hall Sensor", wait_seconds: 5 }, ctx(given));
+    given.respond(given.requests[0]!, { type: "raw", routes: false, value: MESH });
+    const out = (await pending) as any;
+    assert.equal(out.device.friendly_name, "Hall Sensor");
+    assert.equal(out.links.length, 1);
+  });
+
+  it("says how to narrow a raw map that is too large", () => {
+    assert.match(tool.narrowHint!, /pass device/);
   });
 
   it("removes credentials from a scan failure it reports", async () => {
