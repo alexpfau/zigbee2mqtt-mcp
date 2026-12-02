@@ -203,7 +203,7 @@ Zigbee2MQTT maps the mesh by querying every router in turn. That takes from seco
 - A call waits up to `wait_seconds` (default 20) for the scan, then answers with the newest finished map, `scanned_at` and `age_seconds`. If the scan is still running, `scan.ask_again_in_seconds` says when to call again.
 - A map is reused for an hour. After that, or with `refresh: true`, the next call starts a new scan.
 - Only one scan runs at a time, however many calls or clients ask. Once this server has been asked for a map, a raw map that another client requests, such as Zigbee2MQTT's frontend, updates it too.
-- A failed scan shows up as `last_error` on later calls until a scan succeeds. After a timeout, Zigbee2MQTT may still be scanning, so no new scan starts on its own until `timeout_ms` has passed again.
+- A failed scan shows up as `last_error` on later calls, at least once even if a newer scan succeeds. Zigbee2MQTT keeps scanning after a request times out, so after a timeout no new scan starts, `refresh` included, until Zigbee2MQTT answers that request or `timeout_ms` has passed again (at least 10 minutes). Its late map is used when it arrives.
 - The map lives in memory and is gone after a restart.
 
 ## Data availability caveats

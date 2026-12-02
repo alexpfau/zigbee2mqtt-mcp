@@ -65,6 +65,14 @@ export class BrokerAuthError extends Error {
  */
 export class RequestTimeoutError extends Error {
   readonly name = "RequestTimeoutError";
+
+  constructor(
+    message: string,
+    /** The request's transaction, which a late answer carries too. */
+    readonly transaction: string,
+  ) {
+    super(message);
+  }
 }
 
 /**
@@ -149,7 +157,7 @@ export class Z2MClient {
   private readonly logs: LogEntry[] = [];
   private readonly events: BridgeEvent[] = [];
   private readonly waiters = new Map<string, (response: BridgeResponse) => void>();
-  private readonly unclaimed = new Map<string, Set<(response: BridgeResponse) => void>>();
+  private readonly responseListeners = new Map<string, Set<(response: BridgeResponse) => void>>();
 
   /** Never interpolate config.mqttUrl into a message; it may carry credentials. */
   private readonly safeUrl: string;
@@ -463,32 +471,28 @@ export class Z2MClient {
   private resolveWaiter(subTopic: string, parsed: unknown): void {
     if (!parsed || typeof parsed !== "object") return;
     const response = parsed as BridgeResponse;
-    const waiter = this.waiters.get(waiterKey(subTopic, response.transaction));
-    if (waiter) {
-      waiter(response);
-      return;
-    }
-    for (const listener of this.unclaimed.get(subTopic) ?? []) {
+    for (const listener of this.responseListeners.get(subTopic) ?? []) {
       // This runs inside mqtt.js's message event, where a throw would end the process.
       try {
         listener(response);
       } catch (error) {
-        this.log.error(`handling an unclaimed ${subTopic} response failed: ${(error as Error).message}`);
+        this.log.error(`handling a ${subTopic} response failed: ${(error as Error).message}`);
       }
     }
+    this.waiters.get(waiterKey(subTopic, response.transaction))?.(response);
   }
 
   /**
-   * Calls `listener` with every bridge/response/<subTopic> that no request in
-   * this process is waiting for: a reply that came after its request timed
-   * out, or one to a request from another client on the broker. Returns a
-   * function that removes the listener.
+   * Calls `listener` with every bridge/response/<subTopic> as it arrives, in
+   * order, before any request waiting for it resumes. That includes a reply
+   * that came after its request timed out, and replies to other clients on
+   * the broker. Returns a function that removes the listener.
    */
-  onUnclaimedResponse(subTopic: string, listener: (response: BridgeResponse) => void): () => void {
-    let listeners = this.unclaimed.get(subTopic);
+  onResponse(subTopic: string, listener: (response: BridgeResponse) => void): () => void {
+    let listeners = this.responseListeners.get(subTopic);
     if (!listeners) {
       listeners = new Set();
-      this.unclaimed.set(subTopic, listeners);
+      this.responseListeners.set(subTopic, listeners);
     }
     listeners.add(listener);
     return () => {
@@ -523,6 +527,7 @@ export class Z2MClient {
           new RequestTimeoutError(
             `Timed out after ${timeout}ms waiting for ${this.config.baseTopic}/bridge/response/${subTopic}. ` +
               `The request may still be running on the bridge.`,
+            transaction,
           ),
         );
       }, timeout);
