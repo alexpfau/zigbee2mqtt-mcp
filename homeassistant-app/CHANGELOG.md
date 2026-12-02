@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `z2m_connection_status` no longer calls the broker unreachable when it
+  refused the login. It reports the broker as reachable, sets the new
+  `login_refused` field, and says how to fix the login: correct
+  `mqtt_username` and `mqtt_password` (or the Mosquitto broker app) and
+  restart the app, or fix the login on the broker, which works from the next
+  tool call. Before, it pointed at the network, or, after a working
+  connection, at the base topic.
+- Tool descriptions use American spelling.
+
 ## 0.8.1
 
 - Adds an icon and logo for the app store.
