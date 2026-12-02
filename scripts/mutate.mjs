@@ -829,7 +829,7 @@ const MUTANTS = [
     name: "a request timeout is an ordinary error",
     file: "src/client.ts",
     from: "          new RequestTimeoutError(",
-    to: "          new Error(",
+    to: "          new (class extends Error {\n            constructor(message: string, readonly transaction: string) {\n              super(message);\n            }\n          })(",
   },
   {
     name: "a request timeout loses its transaction",
