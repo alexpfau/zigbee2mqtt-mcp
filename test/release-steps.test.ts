@@ -90,6 +90,56 @@ describe("scripts/registry-has-version.sh", () => {
   });
 });
 
+describe("scripts/wait-for-npm.sh", () => {
+  const path = "/zigbee2mqtt-mcp/1.2.3";
+  let server: Server;
+  let registry: string;
+  /** Status codes to answer with, in order; the last one repeats. */
+  let answers: number[] = [];
+  let requests: string[] = [];
+
+  before(async () => {
+    server = createServer((req, res) => {
+      requests.push(req.url ?? "");
+      const status = answers.length > 1 ? answers.shift()! : answers[0]!;
+      res.writeHead(req.url === path ? status : 404).end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  after(() => server.close());
+
+  function wait(seconds: number, ...statuses: number[]) {
+    answers = statuses;
+    requests = [];
+    return run("wait-for-npm.sh", ["zigbee2mqtt-mcp", "1.2.3"], {
+      NPM_REGISTRY_URL: registry,
+      NPM_WAIT_SECONDS: String(seconds),
+      NPM_WAIT_INTERVAL: "0.05",
+    });
+  }
+
+  it("keeps checking until npm serves the version", async () => {
+    const res = await wait(30, 404, 404, 200);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(requests, [path, path, path]);
+  });
+
+  it("keeps checking through a registry error", async () => {
+    const res = await wait(30, 503, 200);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(requests.length, 2);
+  });
+
+  it("gives up at the deadline and says how to finish the release", async () => {
+    const res = await wait(1, 404);
+    assert.equal(res.status, 1);
+    assert.ok(requests.length > 1, "it gave up without checking again");
+    assert.match(res.stderr, /did not appear on npm within/);
+    assert.match(res.stderr, /Re-run failed jobs/);
+  });
+});
+
 describe("scripts/github-release.sh", () => {
   /** A gh that answers `release view` as told and records every call. */
   function fakeGh(view: { status: number; stderr?: string }) {

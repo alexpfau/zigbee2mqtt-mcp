@@ -549,6 +549,18 @@ const MUTANTS = [
     from: "  exit 0\nfi",
     to: "  :\nfi",
   },
+  {
+    name: "npm wait takes any answer for the version",
+    file: "scripts/wait-for-npm.sh",
+    from: 'if [ "$code" = 200 ]; then',
+    to: 'if [ -n "$code" ]; then',
+  },
+  {
+    name: "npm wait gives up after the first check",
+    file: "scripts/wait-for-npm.sh",
+    from: 'if [ "$waited" -ge "$deadline" ]; then break; fi',
+    to: "break",
+  },
 ];
 
 const filter = process.argv[2];
