@@ -93,6 +93,15 @@ jobs:
             "$(node -p "require('./server.json').name")" \
             "$(node -p "require('./package.json').version")"
 
+      # The registry validates against npm, which can take minutes to serve a
+      # version it has just accepted. Wait for it rather than fail.
+      - name: Wait for npm to serve this version
+        if: steps.registry.outputs.exists != 'true'
+        run: |
+          scripts/wait-for-npm.sh \
+            "$(node -p "require('./package.json').name")" \
+            "$(node -p "require('./package.json').version")"
+
       - name: Publish to the MCP Registry
         if: steps.registry.outputs.exists != 'true'
         env:
@@ -106,20 +115,11 @@ jobs:
           curl -fsSL "$url" -o mcp-publisher.tar.gz
           echo "${PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf mcp-publisher.tar.gz mcp-publisher
-          name="$(node -p "require('./package.json').name")"
           # Equals the release tag, which the first step verified.
           version="$(node -p "require('./package.json').version")"
           # Keep server.json in lockstep with the release rather than by hand.
           jq --arg v "$version" '.version = $v | .packages[].version = $v' server.json > server.tmp
           mv server.tmp server.json
-          # The registry validates against npm, which can take minutes to serve
-          # a version it has just accepted. Wait for it rather than fail.
-          for i in $(seq 1 30); do
-            if curl -fsS -o /dev/null "https://registry.npmjs.org/$name/$version"; then break; fi
-            if [ "$i" = 30 ]; then echo "$name@$version never appeared on npm" >&2; exit 1; fi
-            echo "waiting for $name@$version on npm ($i/30)"
-            sleep 10
-          done
           # The registry grants io.github.<owner>/* to any OIDC token from this
           # owner's workflows; it does not check the environment, unlike npm.
           ./mcp-publisher login github-oidc
