@@ -143,6 +143,8 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   zigbee2mqtt-mcp
 ```
 
+On a Docker network with IPv6 enabled, Docker passes IPv6 clients of a published port to the container's IPv6 address, which `0.0.0.0` does not cover, so they are reset. Set `Z2M_HTTP_HOST=::` there: it takes IPv4 as well, and the server falls back to `0.0.0.0` where the kernel has no IPv6.
+
 ## Write modes
 
 Tools above the active tier are not registered at all, so a model cannot reach for them.
