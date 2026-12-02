@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { describe, it } from "node:test";
 import type { MqttClient } from "mqtt";
-import { BrokerAuthError, Z2MClient, isAuthRefusal, waiterKey, type BridgeResponse } from "../src/client.js";
+import { BrokerAuthError, RequestTimeoutError, Z2MClient, isAuthRefusal, waiterKey, type BridgeResponse } from "../src/client.js";
 import { createLogger, type Config } from "../src/config.js";
 import { config } from "./helpers.js";
 
@@ -281,6 +281,51 @@ describe("bridge request correlation", () => {
   it("keys a numeric transaction the same way as a string", () => {
     assert.equal(waiterKey("device/rename", 7), waiterKey("device/rename", "7"));
   });
+
+  it("passes a response nobody waits for to that sub-topic's unclaimed listeners only", () => {
+    const { c, feed, waiters } = client();
+    const seen: BridgeResponse[] = [];
+    let other = 0;
+    c.onUnclaimedResponse("networkmap", (r) => seen.push(r));
+    c.onUnclaimedResponse("device/rename", () => other++);
+    waiters.set(waiterKey("networkmap", "mcp-1"), () => undefined);
+    feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok", transaction: "mcp-1" });
+    feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok", transaction: "frontend-7" });
+    assert.deepEqual(
+      seen.map((r) => r.transaction),
+      ["frontend-7"],
+      "a response a request was waiting for also went to the unclaimed listeners",
+    );
+    assert.equal(other, 0);
+  });
+
+  it("stops calling an unclaimed listener once it is removed", () => {
+    const { c, feed } = client();
+    let calls = 0;
+    const remove = c.onUnclaimedResponse("networkmap", () => calls++);
+    feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok" });
+    remove();
+    feed("zigbee2mqtt/bridge/response/networkmap", { status: "ok" });
+    assert.equal(calls, 1);
+  });
+
+  it("logs a throwing unclaimed listener instead of throwing out of the message handler", () => {
+    const errors: string[] = [];
+    const log = { ...createLogger("silent"), error: (...args: unknown[]) => void errors.push(args.join(" ")) };
+    const c = new Z2MClient(config(), log);
+    let later = false;
+    c.onUnclaimedResponse("networkmap", () => {
+      throw new Error("boom");
+    });
+    c.onUnclaimedResponse("networkmap", () => {
+      later = true;
+    });
+    assert.doesNotThrow(() =>
+      c.handleMessage("zigbee2mqtt/bridge/response/networkmap", Buffer.from('{"status":"ok"}')),
+    );
+    assert.ok(later, "one throwing listener kept the next from running");
+    assert.match(errors.join("\n"), /boom/);
+  });
 });
 
 /** Stands in for mqtt.js, so a test can stop between the connection's steps. */
@@ -310,6 +355,14 @@ class FakeMqtt extends EventEmitter {
 
   deliver(topic: string, payload: unknown) {
     this.emit("message", topic, Buffer.from(JSON.stringify(payload)));
+  }
+
+  readonly published: { topic: string; payload: string }[] = [];
+
+  publish(topic: string, payload: string, _options: unknown, callback?: (error?: Error) => void) {
+    this.published.push({ topic, payload });
+    callback?.();
+    return this;
   }
 }
 
@@ -497,6 +550,20 @@ describe("Z2MClient refused login", () => {
     assert.equal((await waiting).devices.length, 1);
     assert.equal(fakes.length, 1);
     await c.disconnect();
+  });
+});
+
+describe("Z2MClient request timeout", () => {
+  it("rejects with a RequestTimeoutError and passes the late answer to unclaimed listeners", async () => {
+    const { c, fakes, complete } = fakeClient();
+    const late: BridgeResponse[] = [];
+    c.onUnclaimedResponse("networkmap", (r) => late.push(r));
+    const pending = c.request("networkmap", { type: "raw" }, 50);
+    await complete();
+    await assert.rejects(pending, (error) => error instanceof RequestTimeoutError && /may still be running/.test(error.message));
+    const sent = JSON.parse(fakes[0]!.published.at(-1)!.payload) as { transaction: string };
+    fakes[0]!.deliver("zigbee2mqtt/bridge/response/networkmap", { status: "ok", data: {}, transaction: sent.transaction });
+    assert.deepEqual(late.map((r) => r.transaction), [sent.transaction]);
   });
 });
 

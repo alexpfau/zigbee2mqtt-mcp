@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- `z2m_network_map` no longer times out in Assist and other MCP clients on a
+  larger mesh. The scan runs in the background, one at a time however many
+  clients ask. A call waits up to 20 seconds (`wait_seconds`), then answers
+  with the newest map and its age, and while the scan is still running it says
+  when to ask again. A map is reused for an hour unless `refresh` is set. A
+  failed scan shows up as `last_error` on later calls.
+- `z2m_network_map` reads Zigbee2MQTT's links in the right direction. Before,
+  it listed every end device as an orphan; now an end device's parent is the
+  router that lists it as a child, and only devices no router lists are
+  orphans. The new `scan_failed` lists routers that did not answer, and
+  `unknown_neighbors` lists addresses that routers report but Zigbee2MQTT does
+  not know.
+- Breaking for scripts that read `z2m_network_map`: the answer starts with
+  `note`, `scanned_at`, `age_seconds`, `includes_routes` and, while a scan
+  runs, `scan`, and the first call may have no map yet. With `raw`, the graph
+  is under `map`. Nodes no longer have `relationship`, `depth` is the node's
+  own depth (left out when unknown), and `route_count` counts the routes in
+  the node's own table. `timeout_ms` limits the background scan and defaults
+  to 10 minutes.
+
 ## 0.8.2
 
 - `z2m_connection_status` no longer calls the broker unreachable when it
