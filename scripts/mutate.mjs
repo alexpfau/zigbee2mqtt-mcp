@@ -1111,14 +1111,26 @@ const MUTANTS = [
   {
     name: "coordinator check waits for the connection without a limit",
     file: "src/coordinator.ts",
-    from: "        deadline,\n        () => this.client.connect(),",
-    to: "        Infinity,\n        () => this.client.connect(),",
+    from: "return beforeDeadline(deadline, () => this.client.connect(), () => notConnected(limit));",
+    to: "return this.client.connect();",
+  },
+  {
+    name: "coordinator check joins a running check without connecting",
+    file: "src/coordinator.ts",
+    from: "    await this.connect(deadline, limit);\n    if (!this.running) {\n",
+    to: "    if (!this.running) {\n      await this.connect(deadline, limit);\n",
   },
   {
     name: "coordinator check asks the adapter again while one runs",
     file: "src/coordinator.ts",
-    from: "if (!this.running) this.running = this.start();",
-    to: "this.running = this.start();",
+    from: "    if (!this.running) {\n      // An outcome",
+    to: "    if (true) {\n      // An outcome",
+  },
+  {
+    name: "coordinator check ignores an answer that came in while it connected",
+    file: "src/coordinator.ts",
+    from: "      if (late) return late;\n",
+    to: "",
   },
   {
     name: "coordinator checker made fresh for every call",
@@ -1129,20 +1141,32 @@ const MUTANTS = [
   {
     name: "kept coordinator answer returned more than once",
     file: "src/coordinator.ts",
-    from: "      this.kept = undefined;\n",
+    from: "    this.kept = undefined;\n",
     to: "",
   },
   {
     name: "kept coordinator answer used at five minutes old",
     file: "src/coordinator.ts",
-    from: "calledAt - kept.at < KEEP_MS",
-    to: "calledAt - kept.at <= KEEP_MS",
+    from: "now - kept.at >= KEEP_MS",
+    to: "now - kept.at > KEEP_MS",
   },
   {
-    name: "coordinator answer kept though a call returned it",
+    name: "kept coordinator error dropped",
     file: "src/coordinator.ts",
-    from: "settled.ok && run.waiting === 0",
-    to: "settled.ok",
+    from: "if (!kept.outcome.ok) throw failure(kept.outcome.error, age);",
+    to: "if (!kept.outcome.ok) return undefined;",
+  },
+  {
+    name: "coordinator outcome kept though a call returned it",
+    file: "src/coordinator.ts",
+    from: "if (run.waiting === 0) this.kept",
+    to: "if (run.waiting >= 0) this.kept",
+  },
+  {
+    name: "coordinator check gives up after a minute again",
+    file: "src/coordinator.ts",
+    from: "export const CHECK_TIMEOUT_MS = 3 * 60_000;",
+    to: "export const CHECK_TIMEOUT_MS = 60_000;",
   },
   {
     name: "coordinator check reports running as it gives up",
@@ -1153,8 +1177,8 @@ const MUTANTS = [
   {
     name: "coordinator check timeout passed through unexplained",
     file: "src/coordinator.ts",
-    from: "if (outcome.error instanceof RequestTimeoutError) {",
-    to: "if (outcome.error instanceof RangeError) {",
+    from: "error instanceof RequestTimeoutError",
+    to: "error instanceof RangeError",
   },
   {
     name: "registry check reads a missing version as published",

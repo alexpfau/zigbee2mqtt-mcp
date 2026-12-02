@@ -89,7 +89,7 @@ Good to know:
   device, Touchlink, and changing bridge options. Three tools stop after about
   20 seconds and say how to continue:
   - Checking the coordinator (`z2m_coordinator_check`): a slow adapter can
-    take up to a minute to answer. The call then says the check is still
+    take a minute or more to answer. The call then says the check is still
     running, and asking again returns its answer without starting another.
   - Checking for updates (`z2m_check_updates`) answers with the devices it
     has checked, and Assist calls it again for the rest. A device that has

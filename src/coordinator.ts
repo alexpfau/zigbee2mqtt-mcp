@@ -1,9 +1,13 @@
 import { NotSentError, RequestTimeoutError, beforeDeadline, type Z2MClient } from "./client.js";
 
-/** How long Zigbee2MQTT gets to answer one check. */
-export const CHECK_TIMEOUT_MS = 60_000;
+/**
+ * How long one check may run. Timing out stops only this server's wait, not
+ * the adapter's backup, so this is set well past a slow backup: until then no
+ * second check starts.
+ */
+export const CHECK_TIMEOUT_MS = 3 * 60_000;
 
-/** How long an answer that came after every call gave up is kept for the next call. */
+/** How long an outcome that came after every call gave up is kept for the next call. */
 export const KEEP_MS = 5 * 60_000;
 
 const ASK_AGAIN_SECONDS = 10;
@@ -21,41 +25,29 @@ interface Running {
  * Zigbee2MQTT answers coordinator_check by reading a full backup from the
  * adapter, which a slow coordinator can take longer over than Home Assistant
  * waits for a tool. So one check runs at a time, a call waits for it only up
- * to its own limit, and an answer that comes after every call gave up is kept
- * for the next call instead of asking the adapter again.
+ * to its own limit, and an outcome that comes after every call gave up is
+ * kept for the next call instead of asking the adapter again.
  */
 export class CoordinatorChecker {
   private running?: Running;
-  private kept?: { at: number; data: unknown };
+  private kept?: { at: number; outcome: Outcome };
 
   constructor(private readonly client: Z2MClient) {}
 
   async check(waitMs: number): Promise<unknown> {
-    const calledAt = Date.now();
-    const deadline = calledAt + waitMs;
+    const deadline = Date.now() + waitMs;
     const limit = `${waitMs / 1000}-second limit (wait_seconds)`;
 
+    const kept = this.takeKept();
+    if (kept) return kept;
+    // Also for a call that joins a running check: connect() is what brings
+    // back a connection that stopped retrying, and the answer needs one.
+    await this.connect(deadline, limit);
     if (!this.running) {
-      const kept = this.kept;
-      this.kept = undefined;
-      if (kept && calledAt - kept.at < KEEP_MS) {
-        return {
-          ...(kept.data as object),
-          checked_at: new Date(kept.at).toISOString(),
-          age_seconds: Math.round((calledAt - kept.at) / 1000),
-        };
-      }
-      await beforeDeadline(
-        deadline,
-        () => this.client.connect(),
-        () =>
-          new NotSentError(
-            `The coordinator check was not sent within the call's ${limit}: the connection to the MQTT broker ` +
-              "is still being set up, and carries on. Call again shortly.",
-          ),
-      );
-      // Another call may have started one while this one waited for the connection.
-      if (!this.running) this.running = this.start();
+      // An outcome may have come in while this call waited for the connection.
+      const late = this.takeKept();
+      if (late) return late;
+      this.running = this.start();
     }
 
     const run = this.running;
@@ -77,18 +69,27 @@ export class CoordinatorChecker {
         note:
           `The coordinator has not answered within the call's ${limit}. Zigbee2MQTT checks by reading a ` +
           "backup from the adapter, which takes longer while the adapter is busy or struggling. The check " +
-          `carries on for up to ${CHECK_TIMEOUT_MS / 1000} seconds; call again in about ${ASK_AGAIN_SECONDS} ` +
+          `carries on for up to ${CHECK_TIMEOUT_MS / 60_000} minutes; call again in about ${ASK_AGAIN_SECONDS} ` +
           "seconds for its answer, which does not start another check.",
       };
     }
     if (outcome.ok) return outcome.data;
-    if (outcome.error instanceof RequestTimeoutError) {
-      throw new Error(
-        `The coordinator did not answer the check within ${CHECK_TIMEOUT_MS / 1000} seconds. The adapter may ` +
-          "be overloaded or failing; z2m_get_logs may show why. Calling again starts a new check.",
-      );
-    }
-    throw outcome.error;
+    throw failure(outcome.error);
+  }
+
+  private connect(deadline: number, limit: string): Promise<void> {
+    return beforeDeadline(deadline, () => this.client.connect(), () => notConnected(limit));
+  }
+
+  /** The kept outcome as this call's answer, once, if it is recent enough. */
+  private takeKept(): unknown {
+    const kept = this.kept;
+    this.kept = undefined;
+    const now = Date.now();
+    if (!kept || now - kept.at >= KEEP_MS) return undefined;
+    const age = Math.round((now - kept.at) / 1000);
+    if (!kept.outcome.ok) throw failure(kept.outcome.error, age);
+    return { ...(kept.outcome.data as object), checked_at: new Date(kept.at).toISOString(), age_seconds: age };
   }
 
   private start(): Running {
@@ -98,13 +99,34 @@ export class CoordinatorChecker {
     );
     const run: Running = { startedAt: Date.now(), outcome, waiting: 0 };
     // Registered before any call waits on the outcome, so it runs first: a
-    // waiting call that gets the answer means it is not kept.
+    // waiting call that gets the outcome means it is not kept.
     void outcome.then((settled) => {
       this.running = undefined;
-      if (settled.ok && run.waiting === 0) this.kept = { at: Date.now(), data: settled.data };
+      if (run.waiting === 0) this.kept = { at: Date.now(), outcome: settled };
     });
     return run;
   }
+}
+
+function notConnected(limit: string): NotSentError {
+  return new NotSentError(
+    `The connection to the MQTT broker was not up within the call's ${limit}, so no coordinator check was ` +
+      "sent or awaited. Setting up the connection carries on. Call again shortly.",
+  );
+}
+
+/** The error a call reports for a check that failed, `age` seconds ago if it was kept. */
+function failure(error: unknown, age?: number): Error {
+  const reason =
+    error instanceof RequestTimeoutError
+      ? `The coordinator did not answer the check within ${CHECK_TIMEOUT_MS / 60_000} minutes. The adapter ` +
+        "may be overloaded or failing; z2m_get_logs may show why."
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  const when = age === undefined ? "" : `The coordinator check that ended ${age} seconds ago failed: `;
+  const stop = /[.!?]$/.test(reason) ? "" : ".";
+  return new Error(`${when}${reason}${stop} Calling again starts a new check.`);
 }
 
 /** The outcome if it settles within `ms`, else undefined. */
@@ -112,7 +134,8 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined
   if (ms <= 0) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([promise, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)))]);
+    const elapsed = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ms)));
+    return await Promise.race([promise, elapsed]);
   } finally {
     clearTimeout(timer);
   }

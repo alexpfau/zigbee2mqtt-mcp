@@ -161,50 +161,103 @@ describe("z2m_coordinator_check time limit", () => {
     assert.equal(asked.length, 2);
   });
 
-  it("passes Zigbee2MQTT's error through and keeps nothing", async () => {
+  it("passes Zigbee2MQTT's error through", async () => {
     const message = "Coordinator does not coordinator check because it doesn't support backups";
-    const { asked, call } = await setup({ answers: [{ after: 25_000, error: message }, { after: 100, error: message }] });
-    await call();
-    await advance(25_000);
+    const { asked, call } = await setup({ answers: [{ after: 100, error: message }, { after: 100 }] });
+    const state = await call();
+    await advance(100);
+    assert.match(String(state.error), /^Error: Coordinator does not coordinator check because it doesn't support backups\. Calling again starts a new check\.$/);
     const next = await call();
     await advance(100);
-    assert.equal(asked.length, 2, "kept an error instead of asking again");
-    assert.match(String(next.error), /doesn't support backups/);
-  });
-
-  it("gives up on a check after a minute, says so, and starts a new one on the next call", async () => {
-    const { asked, call } = await setup({ answers: ["silent", { after: 1_000 }] });
-    const waiting = await call({ wait_seconds: 60 });
-    await advance(59_975);
-    assert.equal(waiting.done, false);
-    await advance(25);
-    assert.match(String(waiting.error), /did not answer the check within 60 seconds.*starts a new check/);
-
-    const next = await call();
-    await advance(1_000);
-    assert.equal(asked.length, 2);
+    assert.equal(asked.length, 2, "kept an error a call already reported");
     assert.deepEqual(next.value, MISSING);
   });
 
-  it("tells a call that joined late when the check gives up", async () => {
+  it("keeps an error that came after every call gave up, for the next call only", async () => {
+    const { asked, call } = await setup({ answers: [{ after: 25_000, error: "Backup failed" }, { after: 1_000 }] });
+    await call();
+    await advance(30_000);
+    const next = await call();
+    assert.equal(next.done, true, "asked the adapter again instead of reporting the kept error");
+    assert.match(String(next.error), /check that ended 5 seconds ago failed: Backup failed\. Calling again starts a new check/);
+    assert.equal(asked.length, 1);
+
+    const after = await call();
+    await advance(1_000);
+    assert.equal(asked.length, 2);
+    assert.deepEqual(after.value, MISSING);
+  });
+
+  it("starts no second check until the first has had three minutes", async () => {
+    const { asked, call } = await setup({ answers: [{ after: 150_000 }] });
+    for (let i = 0; i < 7; i++) {
+      const poll = await call();
+      await advance(20_000);
+      assert.equal(poll.value.running, true);
+    }
+    const last = await call();
+    await advance(10_000);
+    assert.deepEqual(last.value, MISSING);
+    assert.equal(asked.length, 1, "asked the adapter for a second backup while the first ran");
+  });
+
+  it("tells a call whose limit falls with the check's end that the check gave up", async () => {
     const { call } = await setup({ answers: ["silent"] });
     await call();
-    await advance(45_000);
+    await advance(160_000);
     const late = await call();
-    await advance(15_000);
+    await advance(20_000);
     assert.equal(late.done, true, "waited past the check's end");
-    assert.match(String(late.error), /did not answer the check within 60 seconds/);
+    assert.match(String(late.error), /did not answer the check within 3 minutes.*Calling again starts a new check/);
   });
 
-  it("keeps nothing from a check that gave up after every call stopped waiting", async () => {
+  it("keeps the timeout of a check every call stopped waiting for, then asks again", async () => {
     const { asked, call } = await setup({ answers: ["silent", { after: 1_000 }] });
     await call();
-    await advance(60_000);
+    await advance(185_000);
     const next = await call();
-    assert.equal(next.done, false);
+    assert.equal(next.done, true);
+    assert.match(String(next.error), /check that ended 5 seconds ago failed: The coordinator did not answer/);
+    assert.equal(asked.length, 1);
+
+    const after = await call();
     await advance(1_000);
     assert.equal(asked.length, 2);
-    assert.deepEqual(next.value, MISSING);
+    assert.deepEqual(after.value, MISSING);
+  });
+
+  it("brings the connection back for a call that joins a running check", async () => {
+    const { broker, call } = await setup({ answers: [{ after: 45_000 }] });
+    await call();
+    await advance(21_000);
+    // The broker refuses mqtt.js's reconnect, so the client stops retrying until a call connects.
+    const connection = broker.connections[0]!;
+    connection.drop();
+    connection.emit("error", Object.assign(new Error("Connection refused: Not authorized"), { code: 5 }));
+    await advance(9_000);
+    const joined = await call();
+    await advance(300);
+    assert.equal(broker.connections.length, 2, "the joining call did not connect again");
+    await advance(14_700);
+    assert.deepEqual(joined.value, MISSING);
+  });
+
+  it("returns an answer that came in while the call waited for the connection, without asking again", async () => {
+    const { broker, asked, call } = await setup({ answers: [{ after: 25_000 }] });
+    await call();
+    await advance(21_000);
+    const connection = broker.connections[0]!;
+    connection.drop();
+    await advance(1_050);
+    // The client checks for the reconnect every 100 ms, so this call sees it 75 ms after the answer is in.
+    const next = await call();
+    await advance(2_925);
+    connection.restore();
+    await advance(100);
+    assert.equal(next.done, true);
+    assert.deepEqual(next.value.missing_routers, MISSING.missing_routers);
+    assert.equal(next.value.age_seconds, 0);
+    assert.equal(asked.length, 1, "asked the adapter again though its answer was in");
   });
 
   it("waits longer when asked to with wait_seconds", async () => {
@@ -217,10 +270,12 @@ describe("z2m_coordinator_check time limit", () => {
   it("fails at the limit while still connecting, sends nothing, and leaves the connection to finish", async () => {
     const { broker, asked, call } = await setup({ hold: true });
     const state = await call();
-    await advance(20_000);
+    await advance(19_975);
+    assert.equal(state.done, false, "gave up on the connection before the limit");
+    await advance(25);
     assert.equal(state.done, true, "waited past the limit for the connection");
     assert.ok(state.error instanceof NotSentError, String(state.error));
-    assert.match(String(state.error), /not sent within the call's 20-second limit.*Call again shortly/);
+    assert.match(String(state.error), /not up within the call's 20-second limit.*Call again shortly/);
     const connection = broker.connections[0]!;
     assert.equal(connection.ended, false, "the time limit dropped the connection");
 

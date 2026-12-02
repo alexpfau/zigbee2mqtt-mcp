@@ -110,7 +110,7 @@ describe("bridge request payloads", () => {
   it("z2m_coordinator_check", async () => {
     const out = await sends("z2m_coordinator_check", {});
     assert.equal(out.subTopic, "coordinator_check");
-    assert.equal(out.timeoutMs, 60_000);
+    assert.equal(out.timeoutMs, 180_000);
   });
 
   it("z2m_restart_bridge", async () => {
