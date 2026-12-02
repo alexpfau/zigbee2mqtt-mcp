@@ -2,6 +2,7 @@ import type { Z2MClient } from "./client.js";
 import { BrokerAuthError, NoBridgeDataError, NotSentError, RequestTimeoutError, beforeDeadline } from "./client.js";
 import { scrubSecrets } from "./redact.js";
 import { networkMapScanner, presentNetworkMap } from "./networkmap.js";
+import { coordinatorChecker } from "./coordinator.js";
 import type { Config } from "./config.js";
 import {
   buildHealthReport,
@@ -635,10 +636,25 @@ const readTools: ToolDef[] = [
       "devices dropping off. Changes nothing, but queries the coordinator directly. Needs an adapter that " +
       "supports coordinator backups, which Texas Instruments zStack and Silicon Labs EmberZNet do and " +
       "deCONZ and ZiGate do not; unsupported adapters return an error, and z2m_bridge_info reports the " +
-      "expectation under capabilities.coordinator_check. Returns {missing_routers[]}; an empty list is " +
+      "expectation under capabilities.coordinator_check. Zigbee2MQTT reads a backup from the adapter for " +
+      "each check, which a busy adapter can take up to a minute over, so one check runs at a time and the " +
+      "call waits up to wait_seconds. If the answer says running, call again after ask_again_in_seconds: " +
+      "that waits for the same check, and an answer that came in between is returned with its age instead " +
+      "of starting another. Returns {missing_routers[], checked_at?, age_seconds?}; an empty list is " +
       "healthy. Use z2m_network_map for a topology view on any adapter.",
-    inputSchema: EMPTY,
-    handler: async (_args, ctx) => ctx.client.request("coordinator_check", {}, 60_000),
+    inputSchema: {
+      type: "object",
+      properties: {
+        wait_seconds: {
+          type: "number",
+          description:
+            "How long to wait for the coordinator's answer. Default 20, which stays under Home Assistant's " +
+            "30-second limit. Max 60.",
+        },
+      },
+    },
+    handler: async (args, ctx) =>
+      coordinatorChecker(ctx.client).check(num(args, "wait_seconds", { min: 1, max: 60, fallback: 20 }) * 1000),
   },
 ];
 

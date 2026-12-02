@@ -188,7 +188,7 @@ Opt in to the destructive tier only when you want it:
 | `z2m_network_map` | Mesh topology: each device's parent, link quality and depth, plus orphans, weak links and routers that did not answer, for the whole mesh or one device and its links. Scans in the background and answers with the newest map and its age; see [Network map](#network-map) |
 | `z2m_list_groups` | Groups, members and scenes |
 | `z2m_get_logs` | Bridge logs and lifecycle events, buffered or watched live |
-| `z2m_coordinator_check` | Routers missing from the coordinator's memory (Texas Instruments adapters only) |
+| `z2m_coordinator_check` | Routers missing from the coordinator's memory (adapters that support coordinator backups). Waits up to `wait_seconds` (default 20); a slower answer is returned by the next call |
 
 ### Safe writes
 

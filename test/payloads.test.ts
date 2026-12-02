@@ -30,6 +30,7 @@ function recorder(response: unknown = { status: "ok" }) {
   const sent: Sent[] = [];
   const published: { topic: string; payload: unknown }[] = [];
   const client = {
+    connect: async () => {},
     request: async (subTopic: string, payload: Record<string, unknown>, timeoutMs?: number) => {
       sent.push({ subTopic, payload, timeoutMs });
       return response;
@@ -109,6 +110,7 @@ describe("bridge request payloads", () => {
   it("z2m_coordinator_check", async () => {
     const out = await sends("z2m_coordinator_check", {});
     assert.equal(out.subTopic, "coordinator_check");
+    assert.equal(out.timeoutMs, 60_000);
   });
 
   it("z2m_restart_bridge", async () => {
@@ -356,6 +358,12 @@ describe("argument validation", () => {
     await reject("z2m_check_updates", { wait_seconds: "soon" }, /wait_seconds must be a number/);
     await reject("z2m_check_updates", { wait_seconds: 0 }, /between 1 and 600/);
     await reject("z2m_check_updates", { wait_seconds: 601 }, /between 1 and 600/);
+  });
+
+  it("rejects a time limit for z2m_coordinator_check that is not a number or out of range", async () => {
+    await reject("z2m_coordinator_check", { wait_seconds: "soon" }, /wait_seconds must be a number/);
+    await reject("z2m_coordinator_check", { wait_seconds: 0 }, /between 1 and 60,/);
+    await reject("z2m_coordinator_check", { wait_seconds: 61 }, /between 1 and 60,/);
   });
 
   it("enforces the documented permit_join ceiling", async () => {
