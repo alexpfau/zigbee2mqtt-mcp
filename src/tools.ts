@@ -1,6 +1,7 @@
 import type { Z2MClient } from "./client.js";
 import { BrokerAuthError, NoBridgeDataError } from "./client.js";
 import { scrubSecrets } from "./redact.js";
+import { networkMapScanner, presentNetworkMap } from "./networkmap.js";
 import type { Config } from "./config.js";
 import {
   buildHealthReport,
@@ -479,66 +480,57 @@ const readTools: ToolDef[] = [
   {
     name: "z2m_network_map",
     tier: "read",
-    annotations: readOnly("Scan mesh topology"),
+    annotations: readOnly("Map mesh topology"),
     description:
-      "Scan the Zigbee mesh topology and return per-device parent, depth, link quality and route count, plus " +
-      "orphaned or weakly-attached devices. WARNING: the scan makes the network less responsive and can take " +
-      "10 seconds to several minutes depending on estate size. Run it deliberately, not routinely, and prefer " +
-      "z2m_health_report or z2m_list_devices when you only need per-device link quality. " +
-      "Returns {node_count, link_count, orphans, weak, nodes[]} unless raw is set.",
+      "Return the Zigbee mesh topology: each device's parent (for routers, its strongest neighbor), link quality, " +
+      "depth and neighbor count, plus orphaned, weakly attached and unresponsive devices. Zigbee2MQTT's scan " +
+      "takes seconds to minutes and slows the network while it runs, so it runs in the background, one at a " +
+      "time: the call waits up to wait_seconds, then answers with the newest finished map and its age. A scan " +
+      "starts when there is no map, the map is over an hour old, or refresh is set. If the answer says a scan " +
+      "is running, call again after ask_again_in_seconds. Prefer z2m_health_report or z2m_list_devices when " +
+      "you only need per-device link quality. Returns {note, scanned_at, age_seconds, includes_routes, scan?, " +
+      "last_error?, total_nodes, orphans, weak, scan_failed, unknown_neighbors, nodes[]}, or the graph under " +
+      "map when raw is set.",
     inputSchema: {
       type: "object",
       properties: {
-        include_routes: { type: "boolean", description: "Include active routes. Slower. Default false." },
-        raw: { type: "boolean", description: "Return the unsummarized graph. Default false." },
-        timeout_ms: { type: "number", description: "Scan timeout. Default 180000." },
+        refresh: {
+          type: "boolean",
+          description: "Start a new scan even if the last map is recent. Default false.",
+        },
+        wait_seconds: {
+          type: "number",
+          description:
+            "How long to wait for a running scan before answering. 0 answers at once. Default 20, which stays " +
+            "under Home Assistant's 30-second limit. Max 600.",
+        },
+        include_routes: {
+          type: "boolean",
+          description: "Scan routing tables too, which takes about twice as long. Default false.",
+        },
+        raw: { type: "boolean", description: "Return the unsummarized graph under map. Default false." },
+        timeout_ms: {
+          type: "number",
+          description: "Give up on a scan this call starts after this long. Default 600000 (10 minutes).",
+        },
         max_nodes: { type: "number", description: "Cap the nodes returned. Default 200." },
       },
     },
     handler: async (args, ctx) => {
-      const data = await ctx.client.request<any>(
-        "networkmap",
-        { type: "raw", routes: args.include_routes === true },
-        num(args, "timeout_ms", { min: 1_000, max: 600_000, fallback: 180_000 }),
-      );
-      const value = data?.value ?? data;
-      if (args.raw) return value;
-
-      const allNodes: any[] = value?.nodes ?? [];
-      const maxNodes = num(args, "max_nodes", { min: 1, max: 1000, fallback: 200 });
-      const nodes = allNodes.slice(0, maxNodes);
-      const links: any[] = value?.links ?? [];
-      const byAddress = new Map<string, any>(nodes.map((n) => [n.ieeeAddr, n]));
-
-      const summary = nodes.map((node) => {
-        const inbound = links.filter((l) => l.targetIeeeAddr === node.ieeeAddr);
-        const best = inbound.sort((a, b) => (b.linkquality ?? 0) - (a.linkquality ?? 0))[0];
-        return {
-          friendly_name: node.friendlyName,
-          ieee_address: node.ieeeAddr,
-          type: node.type,
-          parent: best ? byAddress.get(best.sourceIeeeAddr)?.friendlyName ?? best.sourceIeeeAddr : null,
-          linkquality: best?.linkquality,
-          depth: best?.depth,
-          relationship: best?.relationship,
-          neighbour_count: inbound.length,
-          route_count: best?.routes?.length ?? 0,
-        };
+      const routes = args.include_routes === true;
+      const state = await networkMapScanner(ctx.client).get({
+        routes,
+        refresh: args.refresh === true,
+        waitMs: num(args, "wait_seconds", { min: 0, max: 600, fallback: 20 }) * 1000,
+        timeoutMs: num(args, "timeout_ms", { min: 1_000, max: 1_800_000, fallback: 600_000 }),
       });
-
-      return {
-        total_nodes: allNodes.length,
-        node_count: nodes.length,
-        ...(nodes.length < allNodes.length
-          ? { truncated: `Showing ${nodes.length} of ${allNodes.length} nodes; raise max_nodes to see more.` }
-          : {}),
-        link_count: links.length,
-        orphans: summary.filter((n) => n.parent === null && n.type !== "Coordinator"),
-        weak: summary.filter(
-          (n) => n.linkquality !== undefined && n.linkquality < ctx.config.weakLinkThreshold,
-        ),
-        nodes: summary,
-      };
+      return presentNetworkMap(state, {
+        routes,
+        raw: args.raw === true,
+        maxNodes: num(args, "max_nodes", { min: 1, max: 1000, fallback: 200 }),
+        weakLinkThreshold: ctx.config.weakLinkThreshold,
+        scrub: (message) => scrubSecrets(message, ctx.config),
+      });
     },
   },
 

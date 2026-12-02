@@ -183,7 +183,7 @@ Opt in to the destructive tier only when you want it:
 | `z2m_list_devices` | Filter and sort devices by type, availability, link quality, battery, pending update |
 | `z2m_get_device` | Exposes, settable options, endpoints, bindings, configured reportings, current state |
 | `z2m_health_report` | Whole-estate audit in one call. `totals.affected_devices` counts devices with an issue; `totals.issue_count` counts findings, so one device can add several |
-| `z2m_network_map` | Mesh topology with parent, depth, link quality, orphan detection |
+| `z2m_network_map` | Mesh topology: each device's parent, link quality and depth, plus orphans, weak links and routers that did not answer. Scans in the background and answers with the newest map and its age; see [Network map](#network-map) |
 | `z2m_list_groups` | Groups, members and scenes |
 | `z2m_get_logs` | Bridge logs and lifecycle events, buffered or watched live |
 | `z2m_coordinator_check` | Routers missing from the coordinator's memory (Texas Instruments adapters only) |
@@ -195,6 +195,16 @@ Opt in to the destructive tier only when you want it:
 ### Full writes
 
 `z2m_remove_device`, `z2m_ota_update`, `z2m_restart_bridge`, `z2m_set_bridge_options`, `z2m_touchlink`
+
+### Network map
+
+Zigbee2MQTT maps the mesh by querying every router in turn. That takes from seconds to minutes and slows the network while it runs, and MCP clients stop waiting long before a large mesh is done (Home Assistant after 30 seconds). So `z2m_network_map` scans in the background:
+
+- A call waits up to `wait_seconds` (default 20) for the scan, then answers with the newest finished map, `scanned_at` and `age_seconds`. If the scan is still running, `scan.ask_again_in_seconds` says when to call again.
+- A map is reused for an hour. After that, or with `refresh: true`, the next call starts a new scan.
+- Only one scan runs at a time, however many calls or clients ask. Once this server has been asked for a map, a raw map that another client requests, such as Zigbee2MQTT's frontend, updates it too.
+- A failed scan shows up as `last_error` on later calls until a scan succeeds. After a timeout, Zigbee2MQTT may still be scanning, so no new scan starts on its own until `timeout_ms` has passed again.
+- The map lives in memory and is gone after a restart.
 
 ## Data availability caveats
 

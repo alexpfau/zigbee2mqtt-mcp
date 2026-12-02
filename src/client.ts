@@ -60,6 +60,14 @@ export class BrokerAuthError extends Error {
 }
 
 /**
+ * Zigbee2MQTT did not answer a request in time. The bridge may still be
+ * working on it, and its answer can arrive later.
+ */
+export class RequestTimeoutError extends Error {
+  readonly name = "RequestTimeoutError";
+}
+
+/**
  * CONNACK codes that refuse the login: 4 and 5 in MQTT 3.1.1 (bad username or
  * password, not authorized), 0x86 and 0x87 in MQTT 5.
  */
@@ -141,6 +149,7 @@ export class Z2MClient {
   private readonly logs: LogEntry[] = [];
   private readonly events: BridgeEvent[] = [];
   private readonly waiters = new Map<string, (response: BridgeResponse) => void>();
+  private readonly unclaimed = new Map<string, Set<(response: BridgeResponse) => void>>();
 
   /** Never interpolate config.mqttUrl into a message; it may carry credentials. */
   private readonly safeUrl: string;
@@ -455,7 +464,36 @@ export class Z2MClient {
     if (!parsed || typeof parsed !== "object") return;
     const response = parsed as BridgeResponse;
     const waiter = this.waiters.get(waiterKey(subTopic, response.transaction));
-    if (waiter) waiter(response);
+    if (waiter) {
+      waiter(response);
+      return;
+    }
+    for (const listener of this.unclaimed.get(subTopic) ?? []) {
+      // This runs inside mqtt.js's message event, where a throw would end the process.
+      try {
+        listener(response);
+      } catch (error) {
+        this.log.error(`handling an unclaimed ${subTopic} response failed: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  /**
+   * Calls `listener` with every bridge/response/<subTopic> that no request in
+   * this process is waiting for: a reply that came after its request timed
+   * out, or one to a request from another client on the broker. Returns a
+   * function that removes the listener.
+   */
+  onUnclaimedResponse(subTopic: string, listener: (response: BridgeResponse) => void): () => void {
+    let listeners = this.unclaimed.get(subTopic);
+    if (!listeners) {
+      listeners = new Set();
+      this.unclaimed.set(subTopic, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
   }
 
   // ----------------------------------------------------------------- requests
@@ -482,7 +520,7 @@ export class Z2MClient {
       const timer = setTimeout(() => {
         this.waiters.delete(key);
         reject(
-          new Error(
+          new RequestTimeoutError(
             `Timed out after ${timeout}ms waiting for ${this.config.baseTopic}/bridge/response/${subTopic}. ` +
               `The request may still be running on the bridge.`,
           ),

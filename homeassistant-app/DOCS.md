@@ -82,9 +82,11 @@ Good to know:
   `full` offers 24, which is a lot for a small local model. Choose `off` if
   Assist should only look, not change anything.
 - **30 seconds per tool call.** Home Assistant stops waiting for a tool after
-  30 seconds. Mapping the mesh (`z2m_network_map`) and checking for or
-  installing firmware updates take longer: Zigbee2MQTT finishes the job, but
-  Assist reports a timeout. Use a desktop MCP client for those.
+  30 seconds. Checking for or installing firmware updates takes longer:
+  Zigbee2MQTT finishes the job, but Assist reports a timeout. Use a desktop MCP
+  client for those. Mapping the mesh (`z2m_network_map`) answers within about
+  20 seconds: on a larger mesh, the first call starts the scan and says when to
+  ask again, and later calls return the newest map with its age.
 - **Not discovered?** Restart the app, which announces it again. You can
   also add the integration by hand: **Settings >
   Devices & services > Add integration > Model Context Protocol Client**, with the
