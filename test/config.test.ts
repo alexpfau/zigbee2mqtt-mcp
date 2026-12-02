@@ -193,7 +193,7 @@ describe("loadConfig", () => {
     });
   });
 
-  it("derives a unique client id but honours an explicit one", () => {
+  it("derives a unique client id but honors an explicit one", () => {
     withEnv(URL_ONLY, () => assert.match(loadConfig().clientId, /^zigbee2mqtt-mcp-\d+$/));
     withEnv({ ...URL_ONLY, Z2M_MQTT_CLIENT_ID: "fixed" }, () => assert.equal(loadConfig().clientId, "fixed"));
   });

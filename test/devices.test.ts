@@ -192,7 +192,7 @@ describe("buildHealthReport", () => {
     assert.equal(report([device({ battery: 20, linkquality: 100 })]).issues.low_battery, undefined);
   });
 
-  it("honours a device-reported battery_low flag above the threshold", () => {
+  it("honors a device-reported battery_low flag above the threshold", () => {
     const out = report([device({ battery: 80, battery_low: true, linkquality: 100 })]);
     assert.match(out.issues.low_battery![0]!.detail, /reports battery_low/);
   });
@@ -338,7 +338,7 @@ describe("buildHealthReport", () => {
     });
   });
 
-  it("summarises the bridge", () => {
+  it("summarizes the bridge", () => {
     const out = buildHealthReport(
       [],
       { version: "2.12.1", permit_join: false, restart_required: false },
