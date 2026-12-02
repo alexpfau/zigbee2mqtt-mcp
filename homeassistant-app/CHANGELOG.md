@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - `z2m_network_map` no longer times out in Assist and other MCP clients on a
   larger mesh. The scan runs in the background, one at a time however many
