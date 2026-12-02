@@ -85,10 +85,12 @@ Good to know:
   30 seconds. Installing firmware updates takes longer: Zigbee2MQTT finishes
   the job, but Assist reports a timeout. Use a desktop MCP client for that.
   Other tools that wait for Zigbee2MQTT can also run past the limit when it or
-  a device answers slowly: checking the coordinator
-  (`z2m_coordinator_check`), interviewing, configuring, binding or removing a
-  device, Touchlink, and changing bridge options. Two tools stop after about
+  a device answers slowly: interviewing, configuring, binding or removing a
+  device, Touchlink, and changing bridge options. Three tools stop after about
   20 seconds and say how to continue:
+  - Checking the coordinator (`z2m_coordinator_check`): a slow adapter can
+    take up to a minute to answer. The call then says the check is still
+    running, and asking again returns its answer without starting another.
   - Checking for updates (`z2m_check_updates`) answers with the devices it
     has checked, and Assist calls it again for the rest. A device that has
     not answered by then is listed; Zigbee2MQTT keeps checking it, and the
@@ -97,7 +99,7 @@ Good to know:
     starts the scan and says when to ask again, and later calls return the
     newest map with its age.
 
-  A `wait_seconds` above about 25 on either tool, or a long `collect_seconds`
+  A `wait_seconds` above about 25 on any of them, or a long `collect_seconds`
   or `watch_seconds` on others, makes a call outlast the limit.
 - **Not discovered?** Restart the app, which announces it again. You can
   also add the integration by hand: **Settings >
