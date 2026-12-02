@@ -1,5 +1,5 @@
 import type { Z2MClient } from "./client.js";
-import { BrokerAuthError, NoBridgeDataError } from "./client.js";
+import { BrokerAuthError, NoBridgeDataError, NotSentError, RequestTimeoutError, beforeDeadline } from "./client.js";
 import { scrubSecrets } from "./redact.js";
 import { networkMapScanner, presentNetworkMap } from "./networkmap.js";
 import type { Config } from "./config.js";
@@ -625,24 +625,50 @@ const safeTools: ToolDef[] = [
     annotations: mutating("Check for firmware updates", { idempotent: true }),
     description:
       "Actively query devices for available OTA firmware updates. Changes no configuration, but it does put " +
-      "real traffic on the Zigbee network and can take a minute per device. Without arguments it checks every " +
-      "mains-powered router. Prefer z2m_health_report for a passive answer at no network cost, and use this " +
-      "only when you need a fresh check. Follow with z2m_ota_update to actually flash.",
+      "real traffic on the Zigbee network. Devices are checked one after another, up to a minute each, and a " +
+      "call stops after wait_seconds with the devices it finished; call again with offset set to next_offset " +
+      "for the rest. Without arguments it checks every mains-powered router. Prefer z2m_health_report for a " +
+      "passive answer at no network cost, and use this only when you need a fresh check. Follow with " +
+      "z2m_ota_update to actually flash. Returns {checked, total_candidates, remaining, next_offset?, note?, " +
+      "results[]}.",
     inputSchema: {
       type: "object",
       properties: {
         device: { ...DEVICE_ID, description: "Check a single device. Omit to check all mains-powered devices." },
-        timeout_ms: { type: "number", description: "Per-device timeout. Default 60000." },
-        max_devices: {
+        wait_seconds: {
           type: "number",
-          description: "Stop after this many devices so the call returns before a client times out. Default 10.",
+          description:
+            "Stop after this long and answer with the devices checked so far. Default 20, which stays under " +
+            "Home Assistant's 30-second limit. Max 600.",
         },
-        offset: { type: "number", description: "Skip this many devices, to continue a previous sweep." },
+        timeout_ms: {
+          type: "number",
+          description: "Per-device timeout, cut short when wait_seconds runs out. Default 60000.",
+        },
+        max_devices: { type: "number", description: "Check at most this many devices per call. Default 10." },
+        offset: { type: "number", description: "Skip this many devices, to continue from a previous next_offset." },
       },
     },
     handler: async (args, ctx) => {
-      const { raw } = await loadDevices(ctx);
+      const startedAt = Date.now();
+      const waitMs = num(args, "wait_seconds", { min: 1, max: 600, fallback: 20 }) * 1000;
       const timeout = num(args, "timeout_ms", { min: 1_000, max: 600_000, fallback: 60_000 });
+      const offset = num(args, "offset", { fallback: 0 });
+      const maxDevices = num(args, "max_devices", { min: 1, max: 100, fallback: 10 });
+      const deadline = startedAt + waitMs;
+      // No check starts with less time left than this, so none is asked only to be cut off moments later.
+      const startBy = deadline - Math.min(timeout, waitMs / 2);
+      const limit = `${waitMs / 1000}-second limit (wait_seconds)`;
+
+      const { raw } = await beforeDeadline(
+        deadline,
+        () => loadDevices(ctx),
+        () =>
+          new Error(
+            `The device list was not in within the call's ${limit}: the connection to the MQTT broker is ` +
+              "still being set up, and carries on. Call again shortly.",
+          ),
+      );
       // Mains-powered covers routers and anything else Zigbee2MQTT reports
       // as mains powered; battery devices sleep and would just time out.
       const candidates = args.device
@@ -652,30 +678,53 @@ const safeTools: ToolDef[] = [
               d.disabled !== true &&
               (d.type === "Router" || (d.power_source ?? "").toLowerCase() === "mains (single phase)"),
           );
-
-      const offset = num(args, "offset", { fallback: 0 });
-      const maxDevices = num(args, "max_devices", { min: 1, max: 100, fallback: 10 });
       const targets = candidates.slice(offset, offset + maxDevices);
-      const remaining = Math.max(0, candidates.length - (offset + targets.length));
 
+      const outOfTime = `Stopped to stay within the ${limit}.`;
       const results: unknown[] = [];
+      let stopped: string | undefined;
       for (const target of targets) {
+        try {
+          await beforeDeadline(startBy, () => ctx.client.connect(), () => new NotSentError(outOfTime));
+        } catch (error) {
+          stopped = error instanceof NotSentError ? outOfTime : `Stopped: ${(error as Error).message}`;
+          break;
+        }
+        const capped = deadline - Date.now() < timeout;
         try {
           const data = await ctx.client.request<any>(
             "device/ota_update/check",
             { id: target.friendly_name },
             timeout,
+            deadline,
           );
           results.push({ device: target.friendly_name, ...data });
         } catch (error) {
-          results.push({ device: target.friendly_name, error: (error as Error).message });
+          if (error instanceof NotSentError) {
+            stopped = outOfTime;
+            break;
+          }
+          const message =
+            capped && error instanceof RequestTimeoutError
+              ? `No answer within the call's ${limit}. Zigbee2MQTT keeps checking this device and refuses to ` +
+                "check it again until it is done. Its answer shows in the device's update state " +
+                "(z2m_get_device), and an available update in z2m_health_report."
+              : (error as Error).message;
+          results.push({ device: target.friendly_name, error: message });
         }
       }
+
+      // Counted from the devices actually asked, so a device cut off by the
+      // time limit is not asked again, and one never asked is not skipped.
+      const checked = results.length;
+      const next = offset + checked;
+      const remaining = Math.max(0, candidates.length - next);
       return {
-        checked: results.length,
+        checked,
         total_candidates: candidates.length,
         remaining,
-        ...(remaining > 0 ? { next_offset: offset + targets.length } : {}),
+        ...(remaining > 0 ? { next_offset: next } : {}),
+        ...(stopped ? { note: `${stopped} Call again with offset ${next} for the remaining ${remaining}.` } : {}),
         results,
       };
     },
