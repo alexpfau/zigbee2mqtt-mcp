@@ -207,8 +207,11 @@ export function appEnv({ options, broker, secretPath, port, log, hostname = osHo
     Z2M_TRANSPORT: "http",
     // Tunnels and proxies arrive under any Host name, and the secret path
     // already defeats DNS rebinding, so no Host list is set; runApp passes
-    // anyHost so the SDK does not warn about the missing list.
-    Z2M_HTTP_HOST: "0.0.0.0",
+    // anyHost so the SDK does not warn about the missing list. `::` takes
+    // IPv6 as well as IPv4: the Supervisor's network has IPv6, and Docker then
+    // passes IPv6 clients of the published port to the container's IPv6
+    // address, where an IPv4-only server resets them (#48).
+    Z2M_HTTP_HOST: "::",
     Z2M_HTTP_PORT: String(port),
     Z2M_HTTP_PATH: secretPath,
     Z2M_MQTT_URL: broker.url,

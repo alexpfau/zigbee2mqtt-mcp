@@ -14,6 +14,9 @@ export const MCP_PATH = DEFAULT_HTTP_PATH;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 
+/** Errors for an IPv6 listen on a host without IPv6. */
+const NO_IPV6 = new Set(["EAFNOSUPPORT", "EADDRNOTAVAIL"]);
+
 export function isLoopback(host: string): boolean {
   return LOOPBACK.has(host);
 }
@@ -145,10 +148,17 @@ export async function startHttp(
     jsonRpcError(res, status, status === 500 ? -32603 : -32700, status === 500 ? "Internal server error" : "Invalid request body");
   });
 
-  const listener = await new Promise<HttpServer>((resolve, reject) => {
-    const started = app.listen(config.httpPort, config.httpHost);
-    started.once("listening", () => resolve(started));
-    started.once("error", reject);
+  const listen = (host: string) =>
+    new Promise<HttpServer>((resolve, reject) => {
+      const started = app.listen(config.httpPort, host);
+      started.once("listening", () => resolve(started));
+      started.once("error", reject);
+    });
+  const listener = await listen(config.httpHost).catch((error: NodeJS.ErrnoException) => {
+    // `::` also takes IPv4, but only where the kernel supports IPv6.
+    if (config.httpHost !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;
+    log.warn("IPv6 is not available here, so listening on IPv4 only (0.0.0.0)");
+    return listen("0.0.0.0");
   });
 
   return {

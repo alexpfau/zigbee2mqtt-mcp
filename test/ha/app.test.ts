@@ -176,7 +176,7 @@ describe("app settings", () => {
       Z2M_MQTT_CLIENT_ID: "zigbee2mqtt-mcp-abcd1234-zigbee2mqtt-mcp",
       Z2M_STALE_HOURS: "48",
       Z2M_TRANSPORT: "http",
-      Z2M_HTTP_HOST: "0.0.0.0",
+      Z2M_HTTP_HOST: "::",
       Z2M_HTTP_PORT: "9584",
       Z2M_HTTP_PATH: "/private_x",
       Z2M_MQTT_URL: "mqtt://core-mosquitto:1883",
@@ -375,6 +375,8 @@ describe("runApp", () => {
     assert.equal(response.status, 200);
     assert.ok((await toolNames(response)).includes("z2m_health_report"));
     assert.equal((await postList(`http://127.0.0.1:${port}/mcp`)).status, 404);
+    // Docker hands IPv6 clients of the published port to the container over IPv6 (#48).
+    assert.equal((await postList(`http://[::1]:${port}${secret}`)).status, 200);
     // Bound to all interfaces with no Host list, yet without the SDK's DNS rebinding warning.
     assert.equal(warn.mock.callCount(), 0);
 

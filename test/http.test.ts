@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { request } from "node:http";
+import { Server, request } from "node:http";
 import { afterEach, describe, it } from "node:test";
 import { createLogger, type Config } from "../src/config.js";
 import { isLoopback, pathMatcher, startHttp, type HttpHandle, type HttpOptions } from "../src/http.js";
@@ -224,6 +224,29 @@ describe("HTTP exposure warning", () => {
     const warnings: string[] = [];
     await start({ httpHost: "0.0.0.0", httpPath: "/private_Zx9-k_3Qw7Lm0Pn2Rt4Vy6" }, warnings);
     assert.deepEqual(warnings, []);
+  });
+
+  it("takes IPv4 and IPv6 clients when bound to ::", async () => {
+    const url = await start({ httpHost: "::", httpAuthToken: TOKEN });
+    const auth = { Authorization: `Bearer ${TOKEN}` };
+    assert.equal((await post(url, LIST, auth)).status, 200);
+    assert.equal((await post(`http://[::1]:${handle!.port}/mcp`, LIST, auth)).status, 200);
+  });
+
+  it("listens on IPv4 alone, and says so, where :: fails for want of IPv6", async (t) => {
+    const listen = Server.prototype.listen;
+    t.mock.method(Server.prototype, "listen", function (this: Server, ...args: unknown[]) {
+      if (args[1] === "::") {
+        const error = Object.assign(new Error("listen EAFNOSUPPORT: address family not supported"), { code: "EAFNOSUPPORT" });
+        process.nextTick(() => this.emit("error", error));
+        return this;
+      }
+      return (listen as (...a: unknown[]) => Server).apply(this, args);
+    });
+    const warnings: string[] = [];
+    const url = await start({ httpHost: "::", httpAuthToken: TOKEN }, warnings);
+    assert.equal((await post(url, LIST, { Authorization: `Bearer ${TOKEN}` })).status, 200);
+    assert.deepEqual(warnings, ["IPv6 is not available here, so listening on IPv4 only (0.0.0.0)"]);
   });
 
   it("treats only loopback names as local", () => {
