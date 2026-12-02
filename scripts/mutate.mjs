@@ -12,7 +12,7 @@
  * Exits non-zero if any mutant survives. Source files are always restored,
  * including on Ctrl-C.
  */
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,13 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * long counts the mutant as detected instead of stalling the run.
  */
 const TEST_TIMEOUT_MS = 60_000;
+
+/**
+ * A canceled test can still hold its file's process open, with a child
+ * process, a socket or a polling loop, and a test that blocks the event loop
+ * is never canceled. The whole suite is stopped after this long.
+ */
+const SUITE_TIMEOUT_MS = 5 * 60_000;
 
 /** Each entry replaces `from` with `to` in `file`; `from` must appear exactly once. */
 const MUTANTS = [
@@ -1074,8 +1081,14 @@ const MUTANTS = [
   {
     name: "a :: bind without IPv6 fails instead of falling back to IPv4",
     file: "src/http.ts",
-    from: 'if (config.httpHost !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;',
+    from: 'if (host !== "::" || !NO_IPV6.has(error.code ?? "")) throw error;',
     to: "throw error;",
+  },
+  {
+    name: "after falling back to IPv4 the server still reports ::",
+    file: "src/http.ts",
+    from: '    host = "0.0.0.0";\n    return listen(host);',
+    to: '    return listen("0.0.0.0");',
   },
   {
     name: "anyHost skips JSON body parsing",
@@ -1144,11 +1157,51 @@ const restore = () => {
     pending = null;
   }
 };
-process.on("exit", restore);
+/** The suite being run, in a process group of its own. */
+let suite = null;
+const stopSuite = () => {
+  if (!suite) return;
+  try {
+    process.kill(-suite.pid, "SIGKILL");
+  } catch {
+    // The group has exited already.
+  }
+};
+process.on("exit", () => {
+  stopSuite();
+  restore();
+});
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
+    stopSuite();
     restore();
     process.exit(130);
+  });
+}
+
+/** Runs the unit suite; a timeout ends every process it started. */
+function runSuite() {
+  return new Promise((resolve) => {
+    const child = spawn("npm", ["test", "--", `--test-timeout=${TEST_TIMEOUT_MS}`], {
+      cwd: ROOT,
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    suite = child;
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.resume();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopSuite();
+    }, SUITE_TIMEOUT_MS);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      suite = null;
+      resolve({ passed: code === 0 && !timedOut, timedOut, out });
+    });
   });
 }
 
@@ -1173,15 +1226,16 @@ for (const mutant of selected) {
   let detail = "";
   let detected = false;
   try {
-    execFileSync("npm", ["test", "--", `--test-timeout=${TEST_TIMEOUT_MS}`], { cwd: ROOT, env, stdio: "pipe" });
-  } catch (error) {
-    detected = true;
-    const out = String(error.stdout ?? "");
-    const counts = out
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("\u2139 fail") || (line.startsWith("\u2139 cancelled") && !line.endsWith(" 0")));
-    detail = counts.length > 0 ? counts.join(", ") : "did not compile";
+    const { passed, timedOut, out } = await runSuite();
+    if (!passed) {
+      detected = true;
+      const counts = out
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("\u2139 fail") || (line.startsWith("\u2139 cancelled") && !line.endsWith(" 0")));
+      if (timedOut) detail = `suite stopped after ${SUITE_TIMEOUT_MS / 60_000} minutes`;
+      else detail = counts.length > 0 ? counts.join(", ") : "did not compile";
+    }
   } finally {
     restore();
   }
