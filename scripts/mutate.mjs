@@ -19,6 +19,12 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+/**
+ * A mutant can leave a test waiting forever. Failing that test after this
+ * long counts the mutant as detected instead of stalling the run.
+ */
+const TEST_TIMEOUT_MS = 60_000;
+
 /** Each entry replaces `from` with `to` in `file`; `from` must appear exactly once. */
 const MUTANTS = [
   {
@@ -897,12 +903,15 @@ for (const mutant of selected) {
   let detail = "";
   let detected = false;
   try {
-    execFileSync("npm", ["test"], { cwd: ROOT, env, stdio: "pipe" });
+    execFileSync("npm", ["test", "--", `--test-timeout=${TEST_TIMEOUT_MS}`], { cwd: ROOT, env, stdio: "pipe" });
   } catch (error) {
     detected = true;
     const out = String(error.stdout ?? "");
-    const failures = out.split("\n").find((line) => line.trim().startsWith("\u2139 fail"));
-    detail = failures ? failures.trim() : "did not compile";
+    const counts = out
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("\u2139 fail") || (line.startsWith("\u2139 cancelled") && !line.endsWith(" 0")));
+    detail = counts.length > 0 ? counts.join(", ") : "did not compile";
   } finally {
     restore();
   }
